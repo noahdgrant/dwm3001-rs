@@ -1,0 +1,3 @@
+[workspace]
+resolver = "3"
+members = ["dwm3001c", "dwm3001cdk"]
