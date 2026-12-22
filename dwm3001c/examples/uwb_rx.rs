@@ -5,12 +5,12 @@
 #![no_main]
 
 use defmt_rtt as _;
-use dw3000_ng::DW3000;
+use dw3110::{Config, Dw3110, Error, Start};
 use dwm3001c::embassy_nrf::{bind_interrupts, peripherals, spim};
 use dwm3001c::uwb::Frequency;
 use dwm3001c::{Dwm3001c, config};
 use embassy_executor::Spawner;
-use embassy_time::{Delay, Timer};
+use embassy_time::Delay;
 use panic_probe as _;
 
 bind_interrupts!(struct Irqs {
@@ -20,53 +20,23 @@ bind_interrupts!(struct Irqs {
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
     let module = Dwm3001c::new(config());
-    let mut uwb = module.uwb.into_uwb(Irqs, Frequency::M4);
+    let mut uwb = module.uwb.into_uwb(Irqs, Frequency::M32);
     uwb.reset.reset().await;
-
-    let radio_config = dw3000_ng::Config::default();
-    let radio = DW3000::new(uwb.spi).init().await.expect("init failed");
-    let mut radio = radio
-        .config(radio_config, Delay)
-        .await
-        .expect("config failed");
+    let mut radio = Dw3110::new(uwb.spi, uwb.irq, Delay);
+    radio.init(Config::default()).await.expect("init failed");
     defmt::info!("DW3110 ready");
 
-    let mut buffer = [0; 127];
+    let mut buffer = [0; 125];
     loop {
-        let mut receiving = radio.receive(radio_config).await.expect("receive failed");
-        loop {
-            match receiving.r_wait_buf(&mut buffer).await {
-                Ok((len, _, _)) => {
-                    defmt::info!("received {=[u8]:x}", buffer[..len]);
-                    break;
-                }
-                Err(nb::Error::WouldBlock) => Timer::after_micros(100).await,
-                Err(nb::Error::Other(_)) => {
-                    defmt::warn!("bad frame");
-                    // The driver only clears the flags of good frames, and an old
-                    // error flag would fail the next receive too.
-                    receiving
-                        .ll()
-                        .sys_status()
-                        .write(|w| {
-                            w.rxphe(1)
-                                .rxfce(1)
-                                .rxfsl(1)
-                                .rxfto(1)
-                                .rxovrr(1)
-                                .rxpto(1)
-                                .rxsto(1)
-                                .arfe(1)
-                        })
-                        .await
-                        .expect("SPI failed");
-                    break;
-                }
-            }
+        match radio.receive(&mut buffer, Start::Now, None).await {
+            Ok(frame) => defmt::info!(
+                "received {=[u8]:x} at {}, clock offset {} ppm",
+                frame.payload,
+                frame.received_at,
+                frame.clock_offset.ppm()
+            ),
+            Err(Error::BadFrame(kind)) => defmt::warn!("bad frame: {}", kind),
+            Err(error) => defmt::panic!("receive failed: {}", error),
         }
-        let Ok(ready) = receiving.finish_receiving().await else {
-            panic!("could not finish receiving");
-        };
-        radio = ready;
     }
 }

@@ -1,16 +1,18 @@
-# DWM3001 board support crates
+# DWM3001 crates
 
-Rust board support for Qorvo's DWM3001C ultra-wideband module, on
+Rust board support and a UWB driver for Qorvo's DWM3001C ultra-wideband module, for
 [Embassy](https://embassy.dev).
 
+- [`dw3110`](dw3110): an async driver for the DW3110 UWB transceiver. It does not depend on
+  the other crates.
 - [`dwm3001c`](dwm3001c): the DWM3001C module: its nRF52833, DW3110 UWB transceiver and
   LIS2DH12 accelerometer.
 - [`dwm3001cdk`](dwm3001cdk): the DWM3001CDK development kit: LEDs, button, serial port and
   Raspberry Pi header, on top of the module.
 
-The crates set up the buses and pins and leave the device drivers to other crates. The bus
+The board crates set up the buses and pins and contain no device drivers. The bus
 types implement both the blocking `embedded-hal` traits and the async ones. The examples use
-[`dw3000-ng`](https://crates.io/crates/dw3000-ng) for UWB,
+[`dw3110`](dw3110) for UWB,
 [`lis2dh12`](https://crates.io/crates/lis2dh12) for the accelerometer, and
 [TrouBLE](https://github.com/embassy-rs/trouble) for Bluetooth LE.
 
@@ -30,8 +32,14 @@ cargo run --release -p dwm3001cdk --features defmt --example uwb_id_blocking
 | `uart_echo`       | Echoes the J-Link's serial port                                 |
 | `accelerometer`   | Logs the acceleration on the sensor's interrupt                 |
 
-The UWB examples belong to `dwm3001c` and run on any board with the module. They need two
-boards; pick each one's debug probe from `probe-rs list`:
+The UWB examples belong to `dwm3001c` and run on any board with the module. This one checks
+the radio as far as one board can:
+
+```sh
+cargo run --release -p dwm3001c --features defmt --example uwb_self_test
+```
+
+The others need two boards; pick each one's debug probe from `probe-rs list`:
 
 ```sh
 cargo run --release -p dwm3001c --features defmt --example uwb_rx -- --probe <VID:PID:serial>
@@ -46,6 +54,15 @@ cargo run --release
 ```
 
 It links Nordic's proprietary Bluetooth controller, which has its own licence.
+
+## Tests
+
+The driver's tests run on your computer, against a simulated chip. The workspace builds for the
+module by default, so name your own target:
+
+```sh
+cargo test -p dw3110 --target x86_64-unknown-linux-gnu
+```
 
 ## License
 

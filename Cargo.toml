@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["dwm3001c", "dwm3001cdk"]
+members = ["dw3110", "dwm3001c", "dwm3001cdk"]
 # Links Nordic's Bluetooth libraries, whose critical-section implementation
 # conflicts with the one the other examples use.
 exclude = ["examples-ble"]
