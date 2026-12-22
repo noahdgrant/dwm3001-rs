@@ -1,0 +1,31 @@
+[package]
+name = "dwm3001cdk-examples-ble"
+description = "Bluetooth LE example for the Qorvo DWM3001CDK"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+# Its own workspace: see the note in ../Cargo.toml.
+[workspace]
+
+[dependencies]
+cortex-m = "0.7.7"
+cortex-m-rt = "0.7.5"
+defmt = "1.0.1"
+defmt-rtt = "1.0.0"
+dwm3001cdk = { path = "../dwm3001cdk", features = ["defmt"] }
+embassy-executor = { version = "0.10.0", features = ["defmt", "executor-thread", "platform-cortex-m"] }
+embassy-futures = "0.1.2"
+embassy-nrf = { version = "0.11.0", features = ["nrf52833", "unstable-pac"] }
+embassy-time = { version = "0.5.1", features = ["defmt-timestamp-uptime"] }
+nrf-mpsl = { version = "0.4.0", features = ["critical-section-impl", "defmt", "nrf52833"] }
+nrf-sdc = { version = "0.4.0", features = ["defmt", "nrf52833", "peripheral"] }
+panic-probe = { version = "1.0.0", features = ["print-defmt"] }
+static_cell = "2.1.1"
+trouble-host = { version = "0.8.0", default-features = false, features = ["default-packet-pool", "defmt", "gatt", "peripheral"] }
+
+[profile.release]
+debug = 2
+lto = true
+opt-level = "s"

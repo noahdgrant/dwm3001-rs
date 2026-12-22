@@ -1,0 +1,50 @@
+[package]
+name = "dwm3001c"
+description = "Board support crate for the Qorvo DWM3001C UWB module"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["embassy", "nrf52833", "qorvo", "uwb", "dwm3001c"]
+categories = ["embedded", "hardware-support", "no-std", "asynchronous"]
+
+[package.metadata.docs.rs]
+targets = ["thumbv7em-none-eabihf"]
+
+[dependencies]
+defmt = { version = "1.0.1", optional = true }
+embassy-nrf = { version = "0.11.0", features = [
+    "gpiote",
+    "nrf52833",
+    "time",
+    "time-driver-rtc1",
+] }
+embassy-time = "0.5.1"
+embedded-hal = "1.0.0"
+embedded-hal-async = "1.0.0"
+embedded-hal-bus = { version = "0.3.0", features = ["async"] }
+
+[dev-dependencies]
+cortex-m = { version = "0.7.7", features = ["critical-section-single-core"] }
+cortex-m-rt = "0.7.5"
+defmt = "1.0.1"
+defmt-rtt = "1.0.0"
+dw3000-ng = "1.0.2"
+embassy-executor = { version = "0.10.0", features = ["defmt", "executor-thread", "platform-cortex-m"] }
+embassy-time = { version = "0.5.1", features = ["defmt-timestamp-uptime"] }
+nb = "1.1.0"
+panic-probe = { version = "1.0.0", features = ["print-defmt"] }
+
+[features]
+default = ["memory-x", "nfc-pins-as-gpio"]
+## Provide a `memory.x` that gives the application all of the flash and RAM.
+memory-x = []
+## Use the NFC antenna pads (P0.09 and P0.10) as GPIOs. This programs the UICR.
+nfc-pins-as-gpio = ["embassy-nrf/nfc-pins-as-gpio"]
+defmt = [
+    "dep:defmt",
+    "embassy-nrf/defmt",
+    "embassy-time/defmt",
+    "embedded-hal-bus/defmt-03",
+]
