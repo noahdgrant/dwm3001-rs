@@ -1,14 +1,10 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
-}
+#![no_std]
+#![doc = include_str!("../README.md")]
+#![warn(missing_docs)]
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+pub mod accel;
+mod module;
+pub mod uwb;
 
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
-    }
-}
+pub use embassy_nrf;
+pub use module::{BleResources, Config, Dwm3001c, Pads, Peripherals, config};

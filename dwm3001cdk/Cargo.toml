@@ -1,6 +1,40 @@
 [package]
 name = "dwm3001cdk"
-version = "0.1.0"
-edition = "2024"
+description = "Board support crate for the Qorvo DWM3001CDK development kit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["embassy", "nrf52833", "qorvo", "uwb", "dwm3001cdk"]
+categories = ["embedded", "hardware-support", "no-std", "asynchronous"]
+
+[package.metadata.docs.rs]
+targets = ["thumbv7em-none-eabihf"]
+
+[lib]
+test = false
+bench = false
 
 [dependencies]
+dwm3001c = { version = "0.1.0", path = "../dwm3001c", default-features = false }
+
+[dev-dependencies]
+cortex-m = { version = "0.7.7", features = ["critical-section-single-core"] }
+cortex-m-rt = "0.7.5"
+defmt = "1.0.1"
+defmt-rtt = "1.0.0"
+embedded-hal = "1.0.0"
+embassy-executor = { version = "0.10.0", features = ["defmt", "executor-thread", "platform-cortex-m"] }
+embassy-time = { version = "0.5.1", features = ["defmt-timestamp-uptime"] }
+lis2dh12 = { version = "0.8.0", features = ["out_f32"] }
+panic-probe = { version = "1.0.0", features = ["print-defmt"] }
+static_cell = "2.1.1"
+
+[features]
+default = ["memory-x", "nfc-pins-as-gpio"]
+## Provide a `memory.x` that gives the application all of the flash and RAM.
+memory-x = ["dwm3001c/memory-x"]
+## Use the NFC antenna pads (P0.09 and P0.10) as GPIOs. This programs the UICR.
+nfc-pins-as-gpio = ["dwm3001c/nfc-pins-as-gpio"]
+defmt = ["dwm3001c/defmt"]
