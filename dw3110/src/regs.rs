@@ -105,6 +105,8 @@ pub const STS_TUNING: Reg = Reg(0x0e, 0x16);
 pub const SYS_STATE: Reg = Reg(0x0f, 0x30);
 pub const CLK_CTRL: Reg = Reg(0x11, 0x04);
 pub const SEQ_CTRL: Reg = Reg(0x11, 0x08);
+/// Bursts of listening in the first byte, the pauses between in the second.
+pub const RX_SNIFF: Reg = Reg(0x11, 0x1a);
 pub const BIAS_CTRL: Reg = Reg(0x11, 0x1f);
 pub const RX_BUFFER: Reg = Reg(0x12, 0x00);
 pub const TX_BUFFER: Reg = Reg(0x14, 0x00);

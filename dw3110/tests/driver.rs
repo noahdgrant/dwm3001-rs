@@ -822,3 +822,33 @@ fn init_keeps_the_receive_antenna_delay_and_turns_diagnostics_on() {
     block_on(radio.init(Config::default())).unwrap();
     assert_eq!(chip.0.borrow().u32(RX_ANTD), 0x0001_4020);
 }
+
+#[test]
+fn wake_remembers_the_factory_calibration() {
+    let (chip, mut radio) = ready_radio(Config::default());
+    chip.0.borrow_mut().otp.clear();
+    block_on(radio.sleep()).unwrap();
+    block_on(radio.wake()).unwrap();
+    let chip = chip.0.borrow();
+    assert_eq!(chip.u32(TX_POWER), 0x9999_9999);
+    assert_eq!(chip.u16(TX_ANTD), 0x4009);
+    assert_eq!(chip.u16(RX_ANTD), 0x4020);
+    assert_eq!(chip.get((0x09, 0x14), 1), [0x2a], "crystal trim");
+    assert_eq!(chip.get((0x11, 0x1f), 1), [0x15], "bias");
+}
+
+#[test]
+fn sniff_mode() {
+    const RX_SNIFF: (u8, u8) = (0x11, 0x1a);
+    let (chip, _) = ready_radio(Config::default());
+    assert_eq!(chip.0.borrow().get(RX_SNIFF, 2), [0, 0]);
+
+    let (chip, mut radio) = ready_radio(Config {
+        sniff_off_micros: 100,
+        ..Config::default()
+    });
+    assert_eq!(chip.0.borrow().get(RX_SNIFF, 2), [2, 100]);
+    block_on(radio.sleep()).unwrap();
+    block_on(radio.wake()).unwrap();
+    assert_eq!(chip.0.borrow().get(RX_SNIFF, 2), [2, 100]);
+}
