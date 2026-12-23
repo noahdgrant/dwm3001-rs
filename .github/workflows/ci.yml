@@ -4,8 +4,6 @@ on:
   pull_request:
   push:
     branches: [main]
-  # For release pull requests: see release.yml.
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -56,7 +54,13 @@ jobs:
           rustup update stable
           rustup default stable
           rustup target add thumbv7em-none-eabihf
-      - run: sudo apt-get update && sudo apt-get install --yes libclang-dev
+      # The runner has several versions of clang. bindgen mixes up their headers
+      # unless libclang has the same version as `clang`.
+      - run: |
+          version=$(clang -dumpversion | cut -d. -f1)
+          sudo apt-get update
+          sudo apt-get install --yes "libclang-$version-dev"
+          echo "LIBCLANG_PATH=/usr/lib/llvm-$version/lib" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: examples/ble
