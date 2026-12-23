@@ -30,10 +30,12 @@ async fn main(_spawner: Spawner) {
     loop {
         match radio.receive(&mut buffer, Start::Now, None).await {
             Ok(frame) => defmt::info!(
-                "received {=[u8]:x} at {}, clock offset {} ppm",
+                "received {=[u8]:x} at {}, clock offset {} ppm, {} dBm, first path {} dBm",
                 frame.payload,
                 frame.received_at,
-                frame.clock_offset.ppm()
+                frame.clock_offset.ppm(),
+                frame.signal.power_dbm(),
+                frame.signal.first_path_dbm()
             ),
             Err(Error::BadFrame(kind)) => defmt::warn!("bad frame: {}", kind),
             Err(error) => defmt::panic!("receive failed: {}", error),

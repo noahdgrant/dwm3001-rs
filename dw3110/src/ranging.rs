@@ -15,7 +15,7 @@
 //! the chip can time a reflection instead. Results are then too long, and
 //! filtering does not help if it happens to most frames. The angle of the
 //! antennas matters too: turning one of two boards that were 1.2 m apart changed
-//! the result from 1.7 m to 1.35 m.
+//! the result from 1.7 m to 1.35 m. The [`Signal`](crate::Signal) of a frame gives a hint.
 //!
 //! To rely on a distance when someone may want to fake it, see
 //! [secure ranging](crate#secure-ranging).

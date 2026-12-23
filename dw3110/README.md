@@ -10,6 +10,7 @@ It can:
 - start sending or receiving at an exact time
 - send a frame and receive the answer straight away
 - turn the timestamps into a distance
+- tell you how strongly each frame came in
 - protect receive times from attackers with a scrambled timestamp sequence (STS)
 - put the chip to sleep and wake it
 

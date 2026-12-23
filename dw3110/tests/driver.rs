@@ -776,3 +776,42 @@ fn a_key_without_sts_is_an_error() {
     let (_, mut radio) = ready_radio(Config::default());
     assert_eq!(block_on(radio.set_sts(&KEY, 0)), Err(Error::StsOff));
 }
+
+#[test]
+fn receive_returns_the_signal_strength() {
+    let (chip, mut radio) = ready_radio(Config::default());
+    chip.air(Air::Frame(b"hello".to_vec()));
+    {
+        // Values from a real board, with rubbish in the reserved bits.
+        let mut chip = chip.0.borrow_mut();
+        chip.set((0x0c, 0x2c), &(0xfffe_0000 | 10u32).to_le_bytes());
+        chip.set((0x0c, 0x30), &(0xffc0_0000 | 4775u32).to_le_bytes());
+        chip.set((0x0c, 0x34), &2841u32.to_le_bytes());
+        chip.set((0x0c, 0x38), &2320u32.to_le_bytes());
+        chip.set((0x0c, 0x58), &(0xffff_f000 | 42u32).to_le_bytes());
+    }
+    let mut receive = |gain: u32| {
+        let decision = 0x8fff_ffff | gain << 28;
+        chip.0
+            .borrow_mut()
+            .set((0x03, 0x60), &decision.to_le_bytes());
+        let mut buffer = [0; 8];
+        let frame = block_on(radio.receive(&mut buffer, Start::Now, None)).unwrap();
+        (frame.signal.power_dbm(), frame.signal.first_path_dbm())
+    };
+    let (power, first_path) = receive(0);
+    assert!((power - -80.95).abs() < 0.01, "{power}");
+    assert!((first_path - -90.61).abs() < 0.01, "{first_path}");
+    let (power, first_path) = receive(3);
+    assert!((power - -62.95).abs() < 0.01, "{power}");
+    assert!((first_path - -72.61).abs() < 0.01, "{first_path}");
+}
+
+#[test]
+fn init_keeps_the_receive_antenna_delay_and_turns_diagnostics_on() {
+    let mut chip = Chip::new();
+    chip.set(RX_ANTD, &0x0011_4015u32.to_le_bytes());
+    let (chip, mut radio) = radio(chip);
+    block_on(radio.init(Config::default())).unwrap();
+    assert_eq!(chip.0.borrow().u32(RX_ANTD), 0x0001_4020);
+}
