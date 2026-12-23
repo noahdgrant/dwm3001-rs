@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  # For release pull requests: see release.yml.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTDOCFLAGS: -D warnings
+
+jobs:
+  workspace:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: |
+          rustup update stable
+          rustup default stable
+          rustup target add thumbv7em-none-eabihf
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      # Not --all-targets: there is no test harness for the module.
+      - run: cargo clippy --locked --workspace --lib --examples -- -D warnings
+      - run: cargo clippy --locked --workspace --lib --examples --all-features -- -D warnings
+      - run: cargo clippy --locked -p dw3110 --all-targets --all-features --target x86_64-unknown-linux-gnu -- -D warnings
+      - run: cargo test --locked -p dw3110 --target x86_64-unknown-linux-gnu
+      - run: cargo build --locked --release --workspace --examples
+      # For boards that bring their own memory.x.
+      - run: cargo build --locked -p dwm3001c --no-default-features
+      - run: cargo build --locked -p dwm3001cdk --no-default-features
+      - run: cargo doc --locked --workspace --no-deps --all-features
+      - run: cargo package --locked --workspace
+
+  ble-example:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: examples/ble
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: |
+          rustup update stable
+          rustup default stable
+          rustup target add thumbv7em-none-eabihf
+      - run: sudo apt-get update && sudo apt-get install --yes libclang-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: examples/ble
+      - run: cargo fmt --check
+      - run: cargo clippy --locked -- -D warnings
+      - run: cargo build --locked --release
