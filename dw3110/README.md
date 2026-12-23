@@ -15,6 +15,7 @@ It can:
 - tell you how strongly each frame came in
 - protect receive times from attackers with a scrambled timestamp sequence (STS)
 - ignore frames for other boards, without waking the processor
+- measure its temperature, and calibrate again when that changed a lot
 - put the chip to sleep and wake it, which takes about 3 ms
 - use less power while it waits for a frame
 

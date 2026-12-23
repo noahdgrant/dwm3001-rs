@@ -80,8 +80,17 @@ pub const DTUNE3: Reg = Reg(0x06, 0x0c);
 pub const DTUNE4_SFD_HOLD_OFF: Reg = Reg(0x06, 0x13);
 pub const RF_TX_CTRL_1: Reg = Reg(0x07, 0x1a);
 pub const RF_TX_CTRL_2: Reg = Reg(0x07, 0x1c);
+pub const SAR_TEST: Reg = Reg(0x07, 0x34);
+/// Turns the temperature sensor on.
+pub const SAR_TEST_TEMPERATURE: u8 = 1 << 2;
 pub const LDO_CTRL: Reg = Reg(0x07, 0x48);
 pub const LDO_RLOAD: Reg = Reg(0x07, 0x51);
+/// Bit 0 starts a measurement of the temperature and the supply voltage.
+pub const SAR_CTRL: Reg = Reg(0x08, 0x00);
+/// Bit 0 says that it is done.
+pub const SAR_STATUS: Reg = Reg(0x08, 0x04);
+/// The temperature, in the second byte of SAR_READING.
+pub const SAR_TEMPERATURE: Reg = Reg(0x08, 0x09);
 pub const PLL_CFG: Reg = Reg(0x09, 0x00);
 pub const PLL_CC: Reg = Reg(0x09, 0x04);
 pub const PLL_CAL: Reg = Reg(0x09, 0x08);
@@ -116,6 +125,22 @@ pub const RX_SNIFF: Reg = Reg(0x11, 0x1a);
 pub const BIAS_CTRL: Reg = Reg(0x11, 0x1f);
 pub const RX_BUFFER: Reg = Reg(0x12, 0x00);
 pub const TX_BUFFER: Reg = Reg(0x14, 0x00);
+
+/// CLK_CTRL bits, in its low half.
+pub mod clk_ctrl {
+    /// The reset value: every clock starts by itself when the chip needs it.
+    pub const AUTOMATIC: u16 = 0x0200;
+    /// Run from the fast RC oscillator instead of the PLL.
+    pub const FAST_RC: u16 = AUTOMATIC | 0b11;
+}
+
+/// SEQ_CTRL bits.
+pub mod seq_ctrl {
+    /// Go from IDLE_RC to IDLE_PLL.
+    pub const START_PLL: u32 = 1 << 8;
+    /// Go to IDLE_RC.
+    pub const STOP_PLL: u32 = 1 << 23;
+}
 
 /// SYS_CFG bits.
 pub mod sys_cfg {
@@ -179,6 +204,8 @@ pub mod otp_cfg {
 pub mod otp {
     pub const LDO_TUNE_LOW: u16 = 0x04;
     pub const LDO_TUNE_HIGH: u16 = 0x05;
+    /// What the temperature sensor reads at 22 °C, in the low byte.
+    pub const TEMPERATURE: u16 = 0x09;
     pub const BIAS_TUNE: u16 = 0x0a;
     pub const TX_POWER_CH5: u16 = 0x11;
     pub const TX_POWER_CH9: u16 = 0x13;

@@ -63,6 +63,7 @@ struct Chip {
     asleep: bool,
     pll_locks: bool,
     calibrates: bool,
+    temperature: u8,
     air: Air,
 }
 
@@ -73,6 +74,7 @@ impl Chip {
             otp: HashMap::from([
                 (0x04, 0x1111_1111),
                 (0x05, 0x0222_2222),
+                (0x09, 0x0000_0075),
                 (0x0a, 0x0015_0000),
                 (0x11, 0x5555_5555),
                 (0x13, 0x9999_9999),
@@ -85,6 +87,7 @@ impl Chip {
             asleep: false,
             pll_locks: true,
             calibrates: true,
+            temperature: 0x75,
             air: Air::Silence,
         };
         chip.reset();
@@ -147,9 +150,20 @@ impl Chip {
                 }
             }
             // SEQ_CTRL
-            (0x11, 0x08) if data[1] & 1 != 0 && self.pll_locks => self.raise(1 << 1),
+            (0x11, 0x08) if data[1] & 1 != 0 && self.pll_locks => {
+                self.set(reg, data);
+                self.raise(1 << 1);
+            }
             // RX_CAL
             (0x04, 0x0c) if data[0] & 0x10 != 0 && self.calibrates => self.set((0x04, 0x20), &[1]),
+            // SAR_CTRL
+            (0x08, 0x00) => {
+                self.set((0x08, 0x04), &[data[0]]);
+                // SAR_TEST turns the sensor on.
+                if self.get((0x07, 0x34), 1) == [1 << 2] {
+                    self.set((0x08, 0x08), &[0x7c, self.temperature]);
+                }
+            }
             AON_CTRL if data[0] == 2 => self.asleep = true,
             _ => self.set(reg, data),
         }
@@ -989,5 +1003,52 @@ fn a_preamble_timeout_turns_sniff_mode_off() {
     ] {
         block_on(radio.receive(&mut buffer, Start::Now, timeout)).unwrap();
         assert_eq!(chip.0.borrow().get((0x11, 0x1a), 2), sniff);
+    }
+}
+
+#[test]
+fn temperature_uses_the_stored_reference() {
+    let (chip, mut ready) = ready_radio(Config::default());
+    for (reading, expected) in [(0x75, 22.0), (0x87, 40.9), (0x61, 1.0)] {
+        chip.0.borrow_mut().temperature = reading;
+        let temperature = block_on(ready.temperature()).unwrap().unwrap();
+        assert!((temperature - expected).abs() < 0.01, "{temperature}");
+    }
+
+    let mut chip = Chip::new();
+    chip.otp.remove(&0x09);
+    let (_, mut blank) = radio(chip);
+    block_on(blank.init(Config::default())).unwrap();
+    assert_eq!(block_on(blank.temperature()), Ok(None));
+}
+
+#[test]
+fn recalibrates_after_20_degrees() {
+    const RX_CAL_STS: (u8, u8) = (0x04, 0x20);
+    const SEQ_CTRL: (u8, u8) = (0x11, 0x08);
+    for (channel, restarts_pll) in [(Channel::Ch9, true), (Channel::Ch5, false)] {
+        let (chip, mut radio) = ready_radio(Config {
+            channel,
+            ..Config::default()
+        });
+        for (reading, needed) in [(0x75 + 18, false), (0x75 + 19, true), (0x75 + 1, false)] {
+            chip.0.borrow_mut().temperature = reading;
+            chip.0.borrow_mut().set(SEQ_CTRL, &[0; 4]);
+            assert_eq!(block_on(radio.recalibrate()), Ok(needed));
+            let started = chip.0.borrow().u32(SEQ_CTRL) & 1 << 8 != 0;
+            assert_eq!(started, needed && restarts_pll);
+        }
+        // It went down again since then.
+        chip.0.borrow_mut().temperature = 0x75;
+        assert_eq!(block_on(radio.recalibrate()), Ok(true));
+
+        // Without a calibration, the radio is not usable.
+        chip.0.borrow_mut().temperature = 0;
+        chip.0.borrow_mut().calibrates = false;
+        chip.0.borrow_mut().set(RX_CAL_STS, &[0]);
+        let result = block_on(radio.recalibrate());
+        assert_eq!(result, Err(Error::CalibrationFailed));
+        let result = block_on(radio.transmit(b"x", Start::Now));
+        assert_eq!(result, Err(Error::NotRunning));
     }
 }
