@@ -74,6 +74,7 @@ pub const RX_CAL_RESQ: Reg = Reg(0x04, 0x1c);
 pub const RX_CAL_STS: Reg = Reg(0x04, 0x20);
 pub const DTUNE0: Reg = Reg(0x06, 0x00);
 pub const RX_SFD_TOC: Reg = Reg(0x06, 0x02);
+pub const PRE_TOC: Reg = Reg(0x06, 0x04);
 pub const DTUNE3: Reg = Reg(0x06, 0x0c);
 /// The top byte of DTUNE4.
 pub const DTUNE4_SFD_HOLD_OFF: Reg = Reg(0x06, 0x13);
@@ -142,13 +143,19 @@ pub mod status {
     pub const FCS_ERROR: u32 = 1 << 15;
     pub const REED_SOLOMON_ERROR: u32 = 1 << 16;
     pub const RX_TIMEOUT: u32 = 1 << 17;
+    pub const PREAMBLE_TIMEOUT: u32 = 1 << 21;
     pub const SPI_READY: u32 = 1 << 23;
     pub const SFD_TIMEOUT: u32 = 1 << 26;
     pub const START_PASSED: u32 = 1 << 27;
 
     /// Everything that ends a reception.
-    pub const RX_ENDED: u32 =
-        RX_GOOD | PHR_ERROR | FCS_ERROR | REED_SOLOMON_ERROR | RX_TIMEOUT | SFD_TIMEOUT;
+    pub const RX_ENDED: u32 = RX_GOOD
+        | PHR_ERROR
+        | FCS_ERROR
+        | REED_SOLOMON_ERROR
+        | RX_TIMEOUT
+        | PREAMBLE_TIMEOUT
+        | SFD_TIMEOUT;
 
     /// Clears every event. The first four bytes are SYS_STATUS bits 0 to 31, the
     /// others bits 32 to 47. Reserved bits stay zero.

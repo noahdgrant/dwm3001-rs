@@ -9,6 +9,7 @@ pub mod ranging;
 mod regs;
 mod signal;
 mod time;
+mod timeout;
 
 use core::future::{Future, pending};
 use core::time::Duration;
@@ -28,6 +29,7 @@ use regs::{Command, Reg, otp, otp_cfg, status, sys_cfg};
 use signal::DIAGNOSTICS;
 pub use signal::Signal;
 pub use time::{Instant, Ticks};
+pub use timeout::Timeout;
 
 /// Length of a register address on the bus.
 const HEADER: usize = 2;
@@ -170,6 +172,8 @@ pub struct Dw3110<Spi, Irq, Delay> {
     calibration: Calibration,
     has_sts_key: bool,
     sniffs: bool,
+    /// What PRE_TOC holds.
+    preamble_timeout: u16,
     state: State,
 }
 
@@ -191,6 +195,7 @@ where
             calibration: Calibration::default(),
             has_sts_key: false,
             sniffs: false,
+            preamble_timeout: 0,
             state: State::Uninitialised,
         }
     }
@@ -259,7 +264,8 @@ where
     /// Receives a frame into `buffer`.
     ///
     /// Without a `timeout` this waits for as long as it takes. The timeout counts
-    /// from `start`, covers the whole frame, and can be up to 1.07 seconds.
+    /// from `start`. It is an `Option<Duration>` for the whole frame, of up to 1.07
+    /// seconds, or a [`Timeout`], which can also stop when no frame starts.
     ///
     /// A damaged frame ends the call with [`Error::BadFrame`]. In a loop that is
     /// normal: call this again. With [`Config::address`], the chip ignores most
@@ -268,10 +274,11 @@ where
         &mut self,
         buffer: &'a mut [u8],
         start: Start,
-        timeout: Option<Duration>,
+        timeout: impl Into<Timeout>,
     ) -> Result<Frame<'a>, Spi, Irq> {
+        let timeout = timeout.into();
         self.start_receive(start, timeout).await?;
-        self.finish_receive(buffer, rx_limit_ms(start, timeout), pending())
+        self.finish_receive(buffer, rx_limit_ms(start, timeout.frame), pending())
             .await?
             .ok_or(Error::NoResponse)
     }
@@ -287,7 +294,7 @@ where
         start: Start,
         stop: impl Future<Output = ()>,
     ) -> Result<Option<Frame<'a>>, Spi, Irq> {
-        self.start_receive(start, None).await?;
+        self.start_receive(start, Timeout::default()).await?;
         self.finish_receive(buffer, None, stop).await
     }
 
@@ -295,15 +302,17 @@ where
     /// over by itself, so this catches answers that come right away.
     ///
     /// Returns when the frame left the antenna, and the answer. The `timeout`
-    /// counts from the end of the sent frame.
+    /// is like that of [`receive`](Self::receive), but counts from the end of the sent
+    /// frame.
     pub async fn transmit_then_receive<'a>(
         &mut self,
         payload: &[u8],
         start: Start,
         buffer: &'a mut [u8],
-        timeout: Option<Duration>,
+        timeout: impl Into<Timeout>,
     ) -> Result<(Instant, Frame<'a>), Spi, Irq> {
-        let units = timeout_units(timeout).ok_or(Error::TimeoutTooLong)?;
+        let timeout = timeout.into();
+        let units = self.timeout_units(timeout)?;
         self.prepare_transmit(payload).await?;
         self.set_rx_timeout(units).await?;
         self.write_u32(regs::SYS_ENABLE, self.config.rx_events())
@@ -312,7 +321,7 @@ where
             .await?;
 
         let answer = self
-            .finish_receive(buffer, rx_limit_ms(start, timeout), pending())
+            .finish_receive(buffer, rx_limit_ms(start, timeout.frame), pending())
             .await?
             .ok_or(Error::NoResponse)?;
         let sent_at = self.read_instant(regs::TX_TIME).await?;
@@ -402,6 +411,7 @@ where
     async fn start_up(&mut self) -> Result<(), Spi, Irq> {
         self.has_sts_key = false;
         self.sniffs = false;
+        self.preamble_timeout = 0;
         self.load_calibration().await?;
         self.configure_radio().await?;
         self.lock_pll().await?;
@@ -617,14 +627,11 @@ where
         self.write_u32(regs::TX_FCTRL, control).await
     }
 
-    async fn start_receive(
-        &mut self,
-        start: Start,
-        timeout: Option<Duration>,
-    ) -> Result<(), Spi, Irq> {
-        let units = timeout_units(timeout).ok_or(Error::TimeoutTooLong)?;
+    async fn start_receive(&mut self, start: Start, timeout: Timeout) -> Result<(), Spi, Irq> {
+        let units = self.timeout_units(timeout)?;
         self.prepare().await?;
-        self.sniff(true).await?;
+        // The preamble timeout does not count the pauses.
+        self.sniff(timeout.start.is_none()).await?;
         self.set_rx_timeout(units).await?;
         self.write_u32(regs::SYS_ENABLE, self.config.rx_events())
             .await?;
@@ -643,8 +650,26 @@ where
         Ok(())
     }
 
-    /// Sets the receive timeout. Zero turns it off.
-    async fn set_rx_timeout(&mut self, units: u32) -> Result<(), Spi, Irq> {
+    /// The timeouts in the chip's units: for the frame, and for its preamble. Zero
+    /// means none.
+    fn timeout_units(&self, timeout: Timeout) -> Result<(u32, u16), Spi, Irq> {
+        let frame = timeout_units(timeout.frame).ok_or(Error::TimeoutTooLong)?;
+        let start = match timeout.start {
+            Some(time) => self
+                .config
+                .preamble_timeout(time)
+                .ok_or(Error::TimeoutTooLong)?,
+            None => 0,
+        };
+        Ok((frame, start))
+    }
+
+    /// Sets the receive timeouts. Zero turns them off.
+    async fn set_rx_timeout(&mut self, (units, preamble): (u32, u16)) -> Result<(), Spi, Irq> {
+        if preamble != self.preamble_timeout {
+            self.write_u16(regs::PRE_TOC, preamble).await?;
+            self.preamble_timeout = preamble;
+        }
         let mut config = self.config.sys_cfg();
         if units != 0 {
             let [a, b, c, _] = units.to_le_bytes();
@@ -711,7 +736,11 @@ where
         let events = self.read_u32(regs::SYS_STATUS).await?;
         let error = if events & status::RX_GOOD != 0 {
             (events & status::TIMESTAMP_DONE == 0).then_some(Error::BadFrame(BadFrame::Timestamp))
-        } else if events & status::RX_TIMEOUT != 0 {
+        } else if events & (status::RX_TIMEOUT | status::PREAMBLE_TIMEOUT) != 0
+            // Only timeouts are left (see `Config::rx_events`). After one for the
+            // preamble, the chip clears the event and listens again.
+            || self.config.address.is_some()
+        {
             Some(Error::Timeout)
         } else if events & status::SFD_TIMEOUT != 0 {
             Some(Error::BadFrame(BadFrame::NoStart))

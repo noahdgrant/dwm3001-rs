@@ -1,5 +1,7 @@
 //! Radio settings. Both ends of a link need the same ones.
 
+use core::time::Duration;
+
 use crate::regs::{otp, status, sys_cfg};
 use crate::{Address, Ticks};
 
@@ -41,7 +43,8 @@ pub struct Config {
     /// [`receive`](crate::Dw3110::receive) and
     /// [`receive_until`](crate::Dw3110::receive_until) do this.
     /// [`transmit_then_receive`](crate::Dw3110::transmit_then_receive) always
-    /// listens all the time, because its answer comes soon.
+    /// listens all the time, because its answer comes soon. So does `receive` with a
+    /// [`Timeout::start`](crate::Timeout::start).
     ///
     /// The receiver has to catch the preamble in one of those moments, so the
     /// pause depends on the sender's
@@ -289,7 +292,7 @@ impl Config {
         // The chip also reports a checksum error for a frame that is for another
         // board and has nothing after its header.
         match self.address {
-            Some(_) => status::RX_GOOD | status::RX_TIMEOUT,
+            Some(_) => status::RX_GOOD | status::RX_TIMEOUT | status::PREAMBLE_TIMEOUT,
             None => status::RX_ENDED,
         }
     }
@@ -325,6 +328,15 @@ impl Config {
             _ => (8, 0),
         };
         Pac { symbols, code }
+    }
+
+    /// PRE_TOC: a time in preamble acquisition chunks, rounded up. `None` means that
+    /// it does not fit.
+    pub(crate) fn preamble_timeout(&self, time: Duration) -> Option<u16> {
+        // A symbol is 508 periods of 499.2 MHz.
+        let chunk = 5_080_000 * u128::from(self.pac().symbols);
+        let chunks = time.as_nanos().checked_mul(4992)?.div_ceil(chunk).max(1);
+        u16::try_from(chunks).ok()
     }
 
     pub(crate) fn pac_code(&self) -> u16 {
