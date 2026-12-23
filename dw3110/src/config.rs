@@ -28,6 +28,11 @@ pub struct Config {
     /// Save power while waiting for a frame: listen for a moment, pause for this
     /// many microseconds, and so on (SNIFF mode). Zero listens all the time.
     ///
+    /// [`receive`](crate::Dw3110::receive) and
+    /// [`receive_until`](crate::Dw3110::receive_until) do this.
+    /// [`transmit_then_receive`](crate::Dw3110::transmit_then_receive) always
+    /// listens all the time, because its answer comes soon.
+    ///
     /// The receiver has to catch the preamble in one of those moments, so the
     /// pause depends on the sender's
     /// [`preamble_length`](Self::preamble_length). With a good signal, no frames

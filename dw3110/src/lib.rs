@@ -167,6 +167,7 @@ pub struct Dw3110<Spi, Irq, Delay> {
     config: Config,
     calibration: Calibration,
     has_sts_key: bool,
+    sniffs: bool,
     state: State,
 }
 
@@ -187,6 +188,7 @@ where
             config: Config::default(),
             calibration: Calibration::default(),
             has_sts_key: false,
+            sniffs: false,
             state: State::Uninitialised,
         }
     }
@@ -394,6 +396,7 @@ where
     /// Takes the chip from just started to ready.
     async fn start_up(&mut self) -> Result<(), Spi, Irq> {
         self.has_sts_key = false;
+        self.sniffs = false;
         self.load_calibration().await?;
         self.configure_radio().await?;
         self.lock_pll().await?;
@@ -528,10 +531,6 @@ where
             .await?;
         self.write_u16(regs::PLL_CFG, config.channel.pll_cfg())
             .await?;
-        if config.sniff_off_micros != 0 {
-            self.write(regs::RX_SNIFF, &[SNIFF_ON, config.sniff_off_micros])
-                .await?;
-        }
         self.write(regs::LDO_RLOAD, &[0x14]).await
     }
 
@@ -595,6 +594,7 @@ where
             return Err(Error::PayloadTooLong);
         }
         self.prepare().await?;
+        self.sniff(false).await?;
         self.spi
             .transaction(&mut [
                 Operation::Write(&regs::TX_BUFFER.header(true)),
@@ -614,9 +614,22 @@ where
     ) -> Result<(), Spi, Irq> {
         let units = timeout_units(timeout).ok_or(Error::TimeoutTooLong)?;
         self.prepare().await?;
+        self.sniff(true).await?;
         self.set_rx_timeout(units).await?;
         self.write_u32(regs::SYS_ENABLE, status::RX_ENDED).await?;
         self.start(start, Command::Rx, Command::DelayedRx).await
+    }
+
+    /// Turns SNIFF mode on, if the settings ask for it, or off. It has to be off to
+    /// send: otherwise the chip sometimes sends a wrong STS.
+    async fn sniff(&mut self, on: bool) -> Result<(), Spi, Irq> {
+        let pause = self.config.sniff_off_micros;
+        if pause != 0 && self.sniffs != on {
+            let value = if on { [SNIFF_ON, pause] } else { [0, 0] };
+            self.write(regs::RX_SNIFF, &value).await?;
+            self.sniffs = on;
+        }
+        Ok(())
     }
 
     /// Sets the receive timeout. Zero turns it off.
