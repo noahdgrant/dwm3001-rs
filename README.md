@@ -46,6 +46,9 @@ cargo run --release -p dwm3001c --features defmt --example uwb_rx -- --probe <VI
 cargo run --release -p dwm3001c --features defmt --example uwb_tx -- --probe <VID:PID:serial>
 ```
 
+`ranging_initiator` and `ranging_responder` go together in the same way, and both log the distance
+between the boards.
+
 The Bluetooth LE example is a package of its own, and also needs `libclang` to build:
 
 ```sh
