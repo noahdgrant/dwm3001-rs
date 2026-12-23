@@ -22,6 +22,31 @@
           "type": "toml",
           "path": "dwm3001cdk/Cargo.toml",
           "jsonpath": "$.dependencies.dwm3001c.version"
+        },
+        {
+          "type": "toml",
+          "path": "Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='dw3110')].version"
+        },
+        {
+          "type": "toml",
+          "path": "Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='dwm3001c')].version"
+        },
+        {
+          "type": "toml",
+          "path": "Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='dwm3001cdk')].version"
+        },
+        {
+          "type": "toml",
+          "path": "examples/ble/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='dwm3001c')].version"
+        },
+        {
+          "type": "toml",
+          "path": "examples/ble/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='dwm3001cdk')].version"
         }
       ]
     }
