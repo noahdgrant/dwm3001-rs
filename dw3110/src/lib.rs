@@ -25,7 +25,7 @@ pub use config::{
     AntennaDelay, Channel, Config, DataRate, PreambleCode, PreambleLength, Sfd, StsLength, TxPower,
 };
 pub use error::{BadFrame, Error};
-use regs::{Command, Reg, otp, otp_cfg, status, sys_cfg};
+use regs::{Command, Reg, clk_ctrl, otp, otp_cfg, seq_ctrl, status, sys_cfg};
 use signal::DIAGNOSTICS;
 pub use signal::Signal;
 pub use time::{Instant, Ticks};
@@ -52,6 +52,11 @@ const RX_TUNE: u32 = 0x1000_0240;
 /// number of preamble acquisition chunks. The manual allows 2 as well, but then the
 /// chip never recognises an STS, except with the longest chunks.
 const SNIFF_ON: u8 = 3;
+
+/// The temperature sensor's resolution, in °C.
+const DEGREES_PER_STEP: f32 = 1.05;
+/// 20 °C in steps of the temperature sensor.
+const RECALIBRATE_STEPS: u8 = 19;
 
 /// When to start sending or receiving.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,6 +139,8 @@ struct Calibration {
     xtal: u8,
     pll: Option<u32>,
     has_rx_tune: bool,
+    /// What the temperature sensor reads at 22 °C.
+    temperature: Option<u8>,
     tx_power: Option<u32>,
     tx_antenna_delay: u16,
     rx_antenna_delay: u16,
@@ -174,6 +181,8 @@ pub struct Dw3110<Spi, Irq, Delay> {
     sniffs: bool,
     /// What PRE_TOC holds.
     preamble_timeout: u16,
+    /// What the temperature sensor read at the last calibration.
+    calibrated_at: u8,
     state: State,
 }
 
@@ -196,6 +205,7 @@ where
             has_sts_key: false,
             sniffs: false,
             preamble_timeout: 0,
+            calibrated_at: 0,
             state: State::Uninitialised,
         }
     }
@@ -369,8 +379,8 @@ where
         self.write(regs::AON_CTRL, &[1 << 1]).await
     }
 
-    /// Wakes the chip and sets it up again. This also recalibrates it, which the
-    /// chip needs after its temperature changes by 20 °C.
+    /// Wakes the chip and sets it up again. This also calibrates it: see
+    /// [`recalibrate`](Self::recalibrate).
     ///
     /// Does nothing if the chip is awake. The chip's clock starts again from
     /// zero, so older [`Instant`]s mean nothing after this.
@@ -386,6 +396,74 @@ where
             .map_err(Error::Spi)?;
         self.check_ready().await?;
         self.start_up().await
+    }
+
+    /// The temperature inside the chip in °C, to about 1 °C. The reference that the
+    /// chip maker stored is only good to 2 °C. `None` means that there is none.
+    pub async fn temperature(&mut self) -> Result<Option<f32>, Spi, Irq> {
+        self.idle().await?;
+        let reading = f32::from(self.read_temperature().await?);
+        let reference = self.calibration.temperature;
+        Ok(reference.map(|at_22| (reading - f32::from(at_22)) * DEGREES_PER_STEP + 22.0))
+    }
+
+    /// Calibrates the chip again if its temperature changed by 20 °C since the last
+    /// time, which it needs to keep working well. Returns whether it did.
+    ///
+    /// Call this now and then if the chip stays awake for long.
+    /// [`init`](Self::init) and [`wake`](Self::wake) always calibrate.
+    ///
+    /// The chip keeps its settings and the STS key. On channel 9 its clock pauses
+    /// for about 0.4 ms, so do not compare [`Instant`]s from before and after.
+    pub async fn recalibrate(&mut self) -> Result<bool, Spi, Irq> {
+        self.idle().await?;
+        let now = self.read_temperature().await?;
+        if now.abs_diff(self.calibrated_at) < RECALIBRATE_STEPS {
+            return Ok(false);
+        }
+        // If this fails halfway, only `init` helps.
+        self.state = State::Uninitialised;
+        // On channel 5 the PLL does not need it (section 10.4).
+        if self.config.channel == Channel::Ch9 {
+            self.stop_pll().await?;
+            self.lock_pll().await?;
+        }
+        self.calibrate_receiver().await?;
+        self.finish().await?;
+        self.calibrated_at = now;
+        Ok(true)
+    }
+
+    /// Reads the temperature sensor.
+    async fn read_temperature(&mut self) -> Result<u8, Spi, Irq> {
+        self.write(regs::SAR_TEST, &[regs::SAR_TEST_TEMPERATURE])
+            .await?;
+        self.write(regs::SAR_CTRL, &[1]).await?;
+        let mut done = false;
+        for _ in 0..20 {
+            self.delay.delay_us(10).await;
+            if self.read::<1>(regs::SAR_STATUS).await?[0] & 1 != 0 {
+                done = true;
+                break;
+            }
+        }
+        let [reading] = self.read(regs::SAR_TEMPERATURE).await?;
+        self.write(regs::SAR_CTRL, &[0]).await?;
+        self.write(regs::SAR_TEST, &[0]).await?;
+        if done {
+            Ok(reading)
+        } else {
+            Err(Error::NoResponse)
+        }
+    }
+
+    /// Takes the chip from IDLE_PLL to IDLE_RC.
+    async fn stop_pll(&mut self) -> Result<(), Spi, Irq> {
+        self.write_u16(regs::CLK_CTRL, clk_ctrl::FAST_RC).await?;
+        let sequence = self.read_u32(regs::SEQ_CTRL).await? & !seq_ctrl::START_PLL;
+        self.write_u32(regs::SEQ_CTRL, sequence | seq_ctrl::STOP_PLL)
+            .await?;
+        self.write_u32(regs::SEQ_CTRL, sequence).await
     }
 
     /// Waits until the chip has started, and checks that it did.
@@ -416,6 +494,7 @@ where
         self.configure_radio().await?;
         self.lock_pll().await?;
         self.calibrate_receiver().await?;
+        self.calibrated_at = self.read_temperature().await?;
 
         self.write(regs::SYS_ENABLE, &[0; 6]).await?;
         self.finish().await
@@ -430,6 +509,7 @@ where
         let xtal = self.read_otp(otp::XTAL_TRIM).await? as u8 & 0x3f;
         let pll = self.read_otp(otp::PLL_LOCK_CODE).await?;
         let rx_tune = self.read_otp(otp::RX_TUNE).await?;
+        let temperature = self.read_otp(otp::TEMPERATURE).await? as u8;
         let channel = self.config.channel;
 
         let tx_power = match self.config.tx_power {
@@ -451,6 +531,7 @@ where
             xtal: if xtal == 0 { DEFAULT_XTAL_TRIM } else { xtal },
             pll: (pll != 0).then_some(pll),
             has_rx_tune: rx_tune == RX_TUNE,
+            temperature: (temperature != 0).then_some(temperature),
             tx_power,
             tx_antenna_delay,
             rx_antenna_delay,
@@ -557,12 +638,12 @@ where
     /// Starts the PLL, which takes the chip from IDLE_RC to IDLE_PLL.
     async fn lock_pll(&mut self) -> Result<(), Spi, Irq> {
         self.write_u32(regs::SYS_STATUS, status::PLL_LOCKED).await?;
-        // Automatic clocks. This is the low half of the reset value.
-        self.write_u16(regs::CLK_CTRL, 0x0200).await?;
+        self.write_u16(regs::CLK_CTRL, clk_ctrl::AUTOMATIC).await?;
         // Calibrate (bit 8), with the lock delay that the manual recommends.
         self.write_u16(regs::PLL_CAL, 1 << 8 | 0x81).await?;
         let sequence = self.read_u32(regs::SEQ_CTRL).await?;
-        self.write_u32(regs::SEQ_CTRL, sequence | 1 << 8).await?;
+        self.write_u32(regs::SEQ_CTRL, sequence | seq_ctrl::START_PLL)
+            .await?;
 
         for _ in 0..20 {
             self.delay.delay_us(50).await;
