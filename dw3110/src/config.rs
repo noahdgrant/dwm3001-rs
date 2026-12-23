@@ -1,7 +1,16 @@
 //! Radio settings. Both ends of a link need the same ones.
 
-use crate::Address;
 use crate::regs::{otp, status, sys_cfg};
+use crate::{Address, Ticks};
+
+/// One period of the 499.2 MHz that all durations are a multiple of, in ticks.
+const CHIP: u64 = 128;
+/// Chips in a symbol of the preamble and the start-of-frame delimiter.
+const PREAMBLE_SYMBOL: u64 = 508;
+/// Chips in a unit of the STS, and in the gaps before and after it.
+const STS_UNIT: u64 = 512;
+/// Bits in the PHY header, with the two that flush the encoder.
+const HEADER_BITS: u64 = 21;
 
 /// Radio settings.
 ///
@@ -215,6 +224,49 @@ impl Config {
         if self.extended_frames { 1021 } else { 125 }
     }
 
+    /// How long the preamble and the start-of-frame delimiter take.
+    ///
+    /// The [`Instant`](crate::Instant) of a sent or received frame is when they end,
+    /// so a frame is on the air this much earlier.
+    pub const fn preamble_time(&self) -> Ticks {
+        let symbols = self.preamble_length as u64 + self.sfd.symbols() as u64;
+        Ticks::new(symbols * PREAMBLE_SYMBOL * CHIP)
+    }
+
+    /// How long a whole frame with `payload` bytes takes, from the start of its
+    /// preamble to its end.
+    ///
+    /// ```
+    /// use core::time::Duration;
+    /// use dw3110::{Config, PreambleLength, Ticks};
+    ///
+    /// let config = Config::default();
+    /// assert_eq!(Duration::from(config.frame_time(10)).as_micros(), 113);
+    ///
+    /// // An answer of ten bytes that is sent 1 ms after the question arrived is over
+    /// // within this time after the end of the question.
+    /// let timeout = Duration::from(Ticks::from_micros(1000) + config.frame_time(10));
+    /// # assert_eq!(timeout.as_micros(), 1113);
+    /// ```
+    pub const fn frame_time(&self, payload: usize) -> Ticks {
+        // Bits last as long as in the manual's 850 kb/s and 6.8 Mb/s, plus the error
+        // correction: 48 bits for every 330 or less (section 2.7).
+        let data_bit = self.data_rate.chips_per_bit();
+        let header_bit = if self.fast_header {
+            data_bit
+        } else {
+            DataRate::Kbps850.chips_per_bit()
+        };
+        let bits = (payload as u64 + 2) * 8;
+        let bits = bits + bits.div_ceil(330) * 48;
+        let sts = match self.sts {
+            Some(length) => (length as u64 + 2) * STS_UNIT,
+            None => 0,
+        };
+        let chips = sts + HEADER_BITS * header_bit + bits * data_bit;
+        Ticks::new(self.preamble_time().get() + chips * CHIP)
+    }
+
     pub(crate) fn sys_cfg(&self) -> u32 {
         let mut value = sys_cfg::DISABLE_DOUBLE_BUFFER | sys_cfg::TIMESTAMP_FROM_PREAMBLE;
         if self.extended_frames {
@@ -281,16 +333,30 @@ impl Config {
 
     /// How many symbols to look for the SFD (section 8.2.7.2).
     pub(crate) fn sfd_timeout(&self) -> u16 {
-        let sfd = match self.sfd {
-            Sfd::Decawave16 => 16,
-            _ => 8,
-        };
-        self.preamble_length as u16 + 1 + sfd - self.pac().symbols
+        self.preamble_length as u16 + 1 + self.sfd.symbols() - self.pac().symbols
     }
 
     /// Whether the chip's receiver settings for long preambles fit better.
     pub(crate) fn long_preamble(&self) -> bool {
         self.preamble_length as u16 >= 256
+    }
+}
+
+impl Sfd {
+    const fn symbols(self) -> u16 {
+        match self {
+            Sfd::Decawave16 => 16,
+            _ => 8,
+        }
+    }
+}
+
+impl DataRate {
+    const fn chips_per_bit(self) -> u64 {
+        match self {
+            DataRate::Kbps850 => 512,
+            DataRate::Mbps6_8 => 64,
+        }
     }
 }
 
