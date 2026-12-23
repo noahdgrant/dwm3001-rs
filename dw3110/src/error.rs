@@ -1,7 +1,10 @@
 use core::fmt;
 
 /// What went wrong.
+///
+/// Later versions can add more, so a `match` needs a `_` arm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Error<Spi, Irq> {
     /// The SPI bus failed.
@@ -45,7 +48,10 @@ pub enum Error<Spi, Irq> {
 }
 
 /// How a received frame was damaged.
+///
+/// Later versions can add more, so a `match` needs a `_` arm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum BadFrame {
     /// There was a preamble, but no start of frame. Noise often causes this.
