@@ -18,7 +18,7 @@ use embedded_hal_async::digital::Wait;
 use embedded_hal_async::spi::SpiDevice;
 
 pub use config::{
-    AntennaDelay, Channel, Config, DataRate, PreambleCode, PreambleLength, Sfd, TxPower,
+    AntennaDelay, Channel, Config, DataRate, PreambleCode, PreambleLength, Sfd, StsLength, TxPower,
 };
 pub use error::{BadFrame, Error};
 use regs::{Command, Reg, otp, otp_cfg, status, sys_cfg};
@@ -49,8 +49,8 @@ pub enum Start {
     Now,
     /// At this time, at most 8.6 seconds from now.
     ///
-    /// For sending, this is when the start of the frame's header leaves the
-    /// antenna. The preamble goes out before it, so leave at least the preamble,
+    /// For sending, this is when the end of the start-of-frame delimiter leaves
+    /// the antenna. The preamble goes out before it, so leave at least the preamble,
     /// 30 µs, and the time your code needs. The chip can only start every 8 ns:
     /// see [`Dw3110::send_time`].
     ///
@@ -136,6 +136,7 @@ pub struct Dw3110<Spi, Irq, Delay> {
     delay: Delay,
     config: Config,
     tx_antenna_delay: Ticks,
+    has_sts_key: bool,
     state: State,
 }
 
@@ -155,6 +156,7 @@ where
             delay,
             config: Config::default(),
             tx_antenna_delay: Ticks::new(0),
+            has_sts_key: false,
             state: State::Uninitialised,
         }
     }
@@ -167,6 +169,39 @@ where
         self.state = State::Uninitialised;
         self.config = config;
         self.start_up().await
+    }
+
+    /// Sets the key and nonce of the scrambled timestamp sequence (STS), for the
+    /// next frame and the ones after it. [`Config::sts`] must be on.
+    ///
+    /// The STS is what makes receive times hard to fake. Both boards generate it
+    /// from the key and the nonce, so both need the same ones. A frame with
+    /// another STS ends a receive call with [`BadFrame::Sts`].
+    ///
+    /// The low 32 bits of the nonce are a counter. The chip counts up by half the
+    /// [`StsLength`] for every frame that it sends or receives, so two boards that
+    /// take turns stay in step. After an error they may not be: set the key and
+    /// nonce again on both.
+    ///
+    /// **Never use a nonce twice with the same key**, also not after a reset.
+    /// Someone who recorded the first frame could send it again. The counter uses
+    /// up nonces too. An easy way is to agree on a new random key for every
+    /// measurement, as the `secure_ranging` examples of the `dwm3001c` crate do.
+    ///
+    /// The chip forgets the key and nonce when it sleeps.
+    pub async fn set_sts(&mut self, key: &[u8; 16], nonce: u128) -> Result<(), Spi, Irq> {
+        self.idle().await?;
+        if self.config.sts.is_none() {
+            return Err(Error::StsOff);
+        }
+        // The chip wants the last byte of the key first (section 5.8.4.3).
+        let key = u128::from_be_bytes(*key).to_le_bytes();
+        self.write(regs::STS_KEY, &key).await?;
+        self.write(regs::STS_IV, &nonce.to_le_bytes()).await?;
+        self.write(regs::STS_CTRL, &[regs::STS_CTRL_LOAD_IV])
+            .await?;
+        self.has_sts_key = true;
+        Ok(())
     }
 
     /// Sends a frame, and returns when it left the antenna.
@@ -296,6 +331,7 @@ where
 
     /// Takes the chip from just reset to ready.
     async fn start_up(&mut self) -> Result<(), Spi, Irq> {
+        self.has_sts_key = false;
         // The chip raises its interrupt line when it is ready for SPI.
         match self.wait(Some(START_UP_MS), pending()).await? {
             Waited::Interrupt => {}
@@ -385,6 +421,13 @@ where
         let config = self.config;
         self.write_u32(regs::SYS_CFG, config.sys_cfg()).await?;
         self.write_u16(regs::CHAN_CTRL, config.chan_ctrl()).await?;
+        if let Some(length) = config.sts {
+            self.write(regs::STS_LENGTH, &[length.code()]).await?;
+            self.write(regs::STS_MINIMUM_THRESHOLD, &[length.minimum_threshold()])
+                .await?;
+            // The manual recommends this value (section 8.2.13.40).
+            self.write(regs::STS_TUNING, &[0x9b]).await?;
+        }
 
         // Receiver settings for this preamble length.
         let parameters = if config.long_preamble() {
@@ -479,7 +522,7 @@ where
         if payload.len() > self.config.max_payload() {
             return Err(Error::PayloadTooLong);
         }
-        self.idle().await?;
+        self.prepare().await?;
         self.spi
             .transaction(&mut [
                 Operation::Write(&regs::TX_BUFFER.header(true)),
@@ -498,7 +541,7 @@ where
         timeout: Option<Duration>,
     ) -> Result<(), Spi, Irq> {
         let units = timeout_units(timeout).ok_or(Error::TimeoutTooLong)?;
-        self.idle().await?;
+        self.prepare().await?;
         self.set_rx_timeout(units).await?;
         self.write_u32(regs::SYS_ENABLE, status::RX_ENDED).await?;
         self.start(start, Command::Rx, Command::DelayedRx).await
@@ -601,18 +644,39 @@ where
             ])
             .await
             .map_err(Error::Spi)?;
-        let [time @ .., _, _, flags] = self.read::<8>(regs::IP_TS).await?;
+        let (time, problem) = match self.config.sts {
+            None => {
+                let [time @ .., _, _, flags] = self.read::<8>(regs::IP_TS).await?;
+                let unreliable = flags & regs::IP_TS_UNRELIABLE != 0;
+                (time, unreliable.then_some(BadFrame::Timestamp))
+            }
+            Some(length) => {
+                let [time @ .., _, _, flags] = self.read::<8>(regs::STS_TS).await?;
+                let status = self.read_u16(regs::STS_STS).await?;
+                let unreliable = flags != 0 || !length.good_quality(status);
+                (time, unreliable.then_some(BadFrame::Sts))
+            }
+        };
         let received_at = Instant::from_le_bytes(time);
         let clock_offset = ClockOffset::from_register(self.read_u16(regs::CIA_DIAG_0).await?);
         self.finish().await?;
-        if flags & regs::IP_TS_UNRELIABLE != 0 {
-            return Err(Error::BadFrame(BadFrame::Timestamp));
+        if let Some(problem) = problem {
+            return Err(Error::BadFrame(problem));
         }
         Ok(Some(Frame {
             payload,
             received_at,
             clock_offset,
         }))
+    }
+
+    /// Makes sure that the chip is ready to send or receive.
+    async fn prepare(&mut self) -> Result<(), Spi, Irq> {
+        self.idle().await?;
+        if self.config.sts.is_some() && !self.has_sts_key {
+            return Err(Error::NoStsKey);
+        }
+        Ok(())
     }
 
     /// Makes sure that the chip is awake and does nothing.
@@ -665,10 +729,10 @@ where
         self.spi.write(&command.header()).await.map_err(Error::Spi)
     }
 
-    /// Writes a register that is not longer than eight bytes. One transfer is a
+    /// Writes a register that is not longer than 16 bytes. One transfer is a
     /// lot faster than separate ones for the header and the data.
     async fn write(&mut self, reg: Reg, data: &[u8]) -> Result<(), Spi, Irq> {
-        let mut bytes = [0; HEADER + 8];
+        let mut bytes = [0; HEADER + 16];
         let (header, rest) = bytes.split_at_mut(HEADER);
         header.copy_from_slice(&reg.header(true));
         rest[..data.len()].copy_from_slice(data);

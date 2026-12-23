@@ -25,6 +25,9 @@ pub struct Config {
     /// Allow 1021 bytes in a frame instead of 125. This is not part of the
     /// 802.15.4 UWB standard.
     pub extended_frames: bool,
+    /// Add a scrambled timestamp sequence (STS) of this length to every frame,
+    /// and take receive times from it: see [`Dw3110::set_sts`](crate::Dw3110::set_sts).
+    pub sts: Option<StsLength>,
     /// Transmit power.
     pub tx_power: TxPower,
     /// Antenna delay.
@@ -110,6 +113,27 @@ pub enum DataRate {
     Mbps6_8 = 1,
 }
 
+/// Length of the scrambled timestamp sequence (STS), in units of about 1 µs.
+/// Longer reaches further and takes longer to send.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[repr(u16)]
+pub enum StsLength {
+    /// 32 units.
+    Units32 = 32,
+    /// 64 units, the length that 802.15.4z requires every device to support.
+    #[default]
+    Units64 = 64,
+    /// 128 units.
+    Units128 = 128,
+    /// 256 units.
+    Units256 = 256,
+    /// 512 units.
+    Units512 = 512,
+    /// 1024 units.
+    Units1024 = 1024,
+}
+
 /// Transmit power.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -161,6 +185,9 @@ impl Config {
         }
         if self.fast_header {
             value |= sys_cfg::FAST_PHR;
+        }
+        if self.sts.is_some() {
+            value |= sys_cfg::TIMESTAMP_FROM_STS | sys_cfg::STS_BEFORE_HEADER;
         }
         value
     }
@@ -214,6 +241,35 @@ impl Config {
     /// Whether the chip's receiver settings for long preambles fit better.
     pub(crate) fn long_preamble(&self) -> bool {
         self.preamble_length as u16 >= 256
+    }
+}
+
+impl StsLength {
+    /// CPS_LEN: the length in blocks of 8, minus one.
+    pub(crate) fn code(self) -> u8 {
+        (self as u16 / 8 - 1) as u8
+    }
+
+    /// STS_MNTH: 12 for 64 units, and √2 times as much for each doubling
+    /// (section 8.2.13.39).
+    pub(crate) fn minimum_threshold(self) -> u8 {
+        match self {
+            StsLength::Units32 => 8,
+            StsLength::Units64 => 12,
+            StsLength::Units128 => 17,
+            StsLength::Units256 => 24,
+            StsLength::Units512 => 34,
+            StsLength::Units1024 => 48,
+        }
+    }
+
+    /// Whether the chip received enough of the sequence to trust the time, which
+    /// takes 60 % of its length (section 6). `status` is the STS_STS register.
+    pub(crate) fn good_quality(self, status: u16) -> bool {
+        // Twelve bits. The sequence can also match less than not at all, so the
+        // top one is the sign.
+        let quality = (status << 4) as i16 >> 4;
+        i32::from(quality) * 10 >= i32::from(self as u16) * 6
     }
 }
 

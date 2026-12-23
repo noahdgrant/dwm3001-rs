@@ -14,6 +14,9 @@
 //! When something blocks the straight line between the antennas, even a hand,
 //! the chip can time a reflection instead. Results are then too long, and
 //! filtering does not help if it happens to most frames.
+//!
+//! To rely on a distance when someone may want to fake it, see
+//! [secure ranging](crate#secure-ranging).
 
 use crate::ClockOffset;
 use crate::time::Ticks;

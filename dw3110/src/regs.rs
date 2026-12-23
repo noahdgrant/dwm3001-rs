@@ -49,6 +49,14 @@ pub const TX_TIME: Reg = Reg(0x00, 0x74);
 pub const TX_ANTD: Reg = Reg(0x01, 0x04);
 pub const TX_POWER: Reg = Reg(0x01, 0x0c);
 pub const CHAN_CTRL: Reg = Reg(0x01, 0x14);
+/// The STS length, in the low byte of STS_CFG.
+pub const STS_LENGTH: Reg = Reg(0x02, 0x00);
+pub const STS_CTRL: Reg = Reg(0x02, 0x04);
+/// Starts the STS from the nonce in [`STS_IV`].
+pub const STS_CTRL_LOAD_IV: u8 = 1 << 0;
+pub const STS_STS: Reg = Reg(0x02, 0x08);
+pub const STS_KEY: Reg = Reg(0x02, 0x0c);
+pub const STS_IV: Reg = Reg(0x02, 0x1c);
 pub const DGC_CFG: Reg = Reg(0x03, 0x18);
 pub const DGC_CFG0: Reg = Reg(0x03, 0x1c);
 pub const DGC_CFG1: Reg = Reg(0x03, 0x20);
@@ -82,9 +90,15 @@ pub const OTP_RDATA: Reg = Reg(0x0b, 0x10);
 pub const IP_TS: Reg = Reg(0x0c, 0x00);
 /// The reasons not to trust the time in [`IP_TS`].
 pub const IP_TS_UNRELIABLE: u8 = 0x1f;
+/// Like [`IP_TS`], from the STS. All eight flags are reasons not to trust it.
+pub const STS_TS: Reg = Reg(0x0c, 0x08);
 pub const CIA_DIAG_0: Reg = Reg(0x0c, 0x20);
 /// The receive antenna delay, in the low half of CIA_CONF.
 pub const RX_ANTD: Reg = Reg(0x0e, 0x00);
+/// STS_MNTH, in the third byte of STS_CONF_0.
+pub const STS_MINIMUM_THRESHOLD: Reg = Reg(0x0e, 0x14);
+/// RES_B0, in the first byte of STS_CONF_1.
+pub const STS_TUNING: Reg = Reg(0x0e, 0x16);
 pub const SYS_STATE: Reg = Reg(0x0f, 0x30);
 pub const CLK_CTRL: Reg = Reg(0x11, 0x04);
 pub const SEQ_CTRL: Reg = Reg(0x11, 0x08);
@@ -98,7 +112,10 @@ pub mod sys_cfg {
     pub const EXTENDED_FRAMES: u32 = 1 << 4;
     pub const FAST_PHR: u32 = 1 << 5;
     pub const TIMESTAMP_FROM_PREAMBLE: u32 = 1 << 7;
+    pub const TIMESTAMP_FROM_STS: u32 = 1 << 8;
     pub const RX_TIMEOUT: u32 = 1 << 9;
+    /// The STS goes between the start-of-frame delimiter and the header.
+    pub const STS_BEFORE_HEADER: u32 = 1 << 12;
 }
 
 /// SYS_STATUS and SYS_ENABLE bits.

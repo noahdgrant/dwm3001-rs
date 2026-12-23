@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use dw3110::{
     AntennaDelay, BadFrame, Channel, Config, DataRate, Dw3110, Error, Instant, PreambleLength,
-    Start, Ticks, TxPower,
+    Start, StsLength, Ticks, TxPower,
 };
 use embassy_futures::block_on;
 use embedded_hal::digital;
@@ -29,9 +29,16 @@ const TX_TIME: (u8, u8) = (0x00, 0x74);
 const TX_ANTD: (u8, u8) = (0x01, 0x04);
 const TX_POWER: (u8, u8) = (0x01, 0x0c);
 const CHAN_CTRL: (u8, u8) = (0x01, 0x14);
+const STS_CFG: (u8, u8) = (0x02, 0x00);
+const STS_CTRL: (u8, u8) = (0x02, 0x04);
+const STS_STS: (u8, u8) = (0x02, 0x08);
+const STS_KEY: (u8, u8) = (0x02, 0x0c);
+const STS_IV: (u8, u8) = (0x02, 0x1c);
 const DTUNE0: (u8, u8) = (0x06, 0x00);
 const RX_SFD_TOC: (u8, u8) = (0x06, 0x02);
 const AON_CTRL: (u8, u8) = (0x0a, 0x04);
+const IP_TS: (u8, u8) = (0x0c, 0x00);
+const STS_TS: (u8, u8) = (0x0c, 0x08);
 const RX_ANTD: (u8, u8) = (0x0e, 0x00);
 const SYS_STATE: (u8, u8) = (0x0f, 0x30);
 
@@ -636,4 +643,136 @@ fn now_reads_the_top_of_the_clock() {
     chip.0.borrow_mut().set(SYS_TIME, &[2, 0, 0, 1]);
     let now = block_on(radio.now()).unwrap();
     assert_eq!(now, Instant::from_ticks(0x01_0000_0200));
+}
+
+const KEY: [u8; 16] = *b"0123456789abcdef";
+
+/// A radio with an STS, a key, and a frame in the air. Its preamble says that it
+/// came in at 1, and its STS says 2.
+fn secure_radio(length: StsLength, quality: i16) -> (Shared, Radio) {
+    let (chip, mut radio) = ready_radio(Config {
+        sts: Some(length),
+        ..Config::default()
+    });
+    block_on(radio.set_sts(&KEY, 0)).unwrap();
+    chip.air(Air::Frame(b"hello".to_vec()));
+    {
+        let mut chip = chip.0.borrow_mut();
+        chip.set(IP_TS, &[1, 0, 0, 0, 0, 0, 0, 0]);
+        chip.set(STS_TS, &[2, 0, 0, 0, 0, 0xff, 0xff, 0]);
+        // Twelve bits, with rubbish above them.
+        chip.set(STS_STS, &(quality as u16 ^ 0x5000).to_le_bytes());
+    }
+    (chip, radio)
+}
+
+fn receive(radio: &mut Radio) -> Result<Instant, Error<Infallible, Infallible>> {
+    let mut buffer = [0; 8];
+    block_on(radio.receive(&mut buffer, Start::Now, None)).map(|frame| frame.received_at)
+}
+
+#[test]
+fn sts_settings() {
+    for (length, code, threshold) in [
+        (StsLength::Units32, 3, 8),
+        (StsLength::Units64, 7, 12),
+        (StsLength::Units1024, 127, 48),
+    ] {
+        let (chip, _) = secure_radio(length, 0);
+        let chip = chip.0.borrow();
+        assert_eq!(chip.u32(SYS_CFG), 0x1188);
+        assert_eq!(chip.get(STS_CFG, 1), [code]);
+        assert_eq!(chip.get((0x0e, 0x14), 1), [threshold]);
+        assert_eq!(chip.get((0x0e, 0x16), 1), [0x9b]);
+    }
+}
+
+#[test]
+fn sts_stays_on_with_a_receive_timeout() {
+    let (chip, mut radio) = secure_radio(StsLength::Units64, 64);
+    let timeout = Some(Duration::from_millis(1));
+    block_on(radio.receive(&mut [0; 8], Start::Now, timeout)).unwrap();
+    assert_eq!(chip.0.borrow().u32(SYS_CFG), 0x1188 | 1 << 9);
+}
+
+#[test]
+fn sts_key_and_nonce_go_in_last_byte_first() {
+    let (chip, mut radio) = secure_radio(StsLength::Units64, 64);
+    chip.0.borrow_mut().set(STS_CTRL, &[0]);
+    let nonce = 0x0f0e_0d0c_0b0a_0908_0706_0504_0302_0100;
+    block_on(radio.set_sts(&KEY, nonce)).unwrap();
+    let chip = chip.0.borrow();
+    assert_eq!(chip.get(STS_KEY, 16), b"fedcba9876543210");
+    assert_eq!(chip.get(STS_IV, 16), (0..16).collect::<Vec<u8>>());
+    assert_eq!(chip.get(STS_CTRL, 1), [1]);
+}
+
+#[test]
+fn sts_gives_the_receive_time() {
+    let (_, mut radio) = secure_radio(StsLength::Units64, 64);
+    assert_eq!(receive(&mut radio), Ok(Instant::from_ticks(2)));
+}
+
+#[test]
+fn sts_needs_enough_quality() {
+    let wrong = Err(Error::BadFrame(BadFrame::Sts));
+    for (length, enough) in [
+        (StsLength::Units32, 20),
+        (StsLength::Units64, 39),
+        (StsLength::Units128, 77),
+        (StsLength::Units1024, 615),
+    ] {
+        let (_, mut radio) = secure_radio(length, enough);
+        assert!(receive(&mut radio).is_ok());
+        let (_, mut radio) = secure_radio(length, enough - 1);
+        assert_eq!(receive(&mut radio), wrong);
+    }
+    // Negative, which looks like a lot without the sign.
+    let (_, mut radio) = secure_radio(StsLength::Units64, -1);
+    assert_eq!(receive(&mut radio), wrong);
+}
+
+#[test]
+fn sts_time_with_any_warning_is_an_error() {
+    for flag in 0..8 {
+        let (chip, mut radio) = secure_radio(StsLength::Units64, 64);
+        chip.0.borrow_mut().set((0x0c, 0x0f), &[1 << flag]);
+        let result = receive(&mut radio);
+        assert_eq!(result, Err(Error::BadFrame(BadFrame::Sts)));
+    }
+}
+
+#[test]
+fn sts_needs_a_key() {
+    let (chip, mut radio) = ready_radio(Config {
+        sts: Some(StsLength::Units64),
+        ..Config::default()
+    });
+    let check = |radio: &mut Radio| {
+        let result = block_on(radio.transmit(b"x", Start::Now));
+        assert_eq!(result, Err(Error::NoStsKey));
+        assert_eq!(receive(radio), Err(Error::NoStsKey));
+        let result =
+            block_on(radio.transmit_then_receive(b"x", Start::Now, &mut [0; 8], None)).map(|_| ());
+        assert_eq!(result, Err(Error::NoStsKey));
+        assert_eq!(chip.take_commands(), []);
+    };
+    check(&mut radio);
+
+    block_on(radio.set_sts(&KEY, 0)).unwrap();
+    chip.air(Air::Events(1 << 7));
+    block_on(radio.transmit(b"x", Start::Now)).unwrap();
+    chip.take_commands();
+
+    // The chip forgets the key when it sleeps.
+    block_on(radio.sleep()).unwrap();
+    assert_eq!(block_on(radio.set_sts(&KEY, 0)), Err(Error::NotRunning));
+    block_on(radio.wake()).unwrap();
+    check(&mut radio);
+}
+
+#[test]
+fn a_key_without_sts_is_an_error() {
+    let (_, mut radio) = ready_radio(Config::default());
+    assert_eq!(block_on(radio.set_sts(&KEY, 0)), Err(Error::StsOff));
 }

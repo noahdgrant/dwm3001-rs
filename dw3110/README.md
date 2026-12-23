@@ -10,13 +10,14 @@ It can:
 - start sending or receiving at an exact time
 - send a frame and receive the answer straight away
 - turn the timestamps into a distance
+- protect receive times from attackers with a scrambled timestamp sequence (STS)
 - put the chip to sleep and wake it
 
 It uses the factory calibration that is stored in the chip, including the transmit
 power and antenna delays that Qorvo measured for each DWM3001C.
 
-It does not support secure timestamps (STS), angle of arrival (PDoA), frame
-filtering, or the chip's AES engine.
+It does not support angle of arrival (PDoA), frame filtering, or the chip's AES
+engine.
 
 ## Example
 
@@ -41,6 +42,46 @@ match radio.receive(&mut buffer, Start::Now, None).await {
 ```
 
 The SPI clock can be up to 38 MHz.
+
+## Secure ranging
+
+Normally the chip takes the receive time from the preamble, a pattern that everybody
+knows. An attacker can send the same pattern slightly early, which makes a board look
+closer than it is. With `Config::sts`, every frame also carries a scrambled timestamp
+sequence that depends on a secret key, and the receive time comes from that. A frame
+with the wrong sequence, or one that is too weak to trust, gives
+`BadFrame::Sts` instead of a time.
+
+```rust,no_run
+# use embedded_hal_async::{delay::DelayNs, digital::Wait, spi::SpiDevice};
+# async fn example<S: SpiDevice, I: Wait, D: DelayNs>(
+#     mut radio: dw3110::Dw3110<S, I, D>, key: [u8; 16], nonce: u128,
+# ) -> Result<(), dw3110::Error<S::Error, I::Error>> {
+use dw3110::{Config, Start, StsLength};
+
+let config = Config { sts: Some(StsLength::Units64), ..Config::default() };
+radio.init(config).await?;
+radio.set_sts(&key, nonce).await?;
+radio.transmit(b"hello", Start::Now).await?;
+# Ok(())
+# }
+```
+
+The STS only protects *when* a frame arrives. For a distance that you can rely on, for
+example to open a lock, your application also has to:
+
+- **Share the key** between the boards without anyone else learning it.
+- **Never use a nonce twice** with the same key, also not after a reset.
+- **Authenticate what the frames say.** Ranging sends times from one board to the
+  other, and an attacker could change them.
+- **Use `ranging::double_sided`.** `single_sided` relies on the clock offset, which the
+  STS does not protect.
+- **Want several measurements that agree.** The STS makes a false, short distance
+  unlikely, not impossible.
+
+The `secure_ranging_initiator` and `secure_ranging_responder` examples of the
+[`dwm3001c`](https://github.com/noahdgrant/dwm3001c-rs/tree/main/dwm3001c/examples)
+crate show how to do the middle three.
 
 ## Dropping a call
 
