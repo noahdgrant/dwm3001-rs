@@ -60,8 +60,8 @@ pub enum Start {
     /// At this time, at most 8.6 seconds from now.
     ///
     /// For sending, this is when the end of the start-of-frame delimiter leaves
-    /// the antenna. The preamble goes out before it, so leave at least the preamble,
-    /// 30 µs, and the time your code needs. The chip can only start every 8 ns:
+    /// the antenna. The preamble goes out before it, so leave at least
+    /// [`Config::preamble_time`], 30 µs, and the time your code needs. The chip can only start every 8 ns:
     /// see [`Dw3110::send_time`].
     ///
     /// For receiving, this is when the receiver is on.

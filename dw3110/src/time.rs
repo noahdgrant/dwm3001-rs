@@ -2,6 +2,7 @@
 //! around every 17.2 seconds, and stops while the chip sleeps.
 
 use core::ops::{Add, Sub};
+use core::time::Duration;
 
 const MASK: u64 = (1 << 40) - 1;
 
@@ -55,6 +56,23 @@ impl Sub<Ticks> for Instant {
 
     fn sub(self, rhs: Ticks) -> Instant {
         Instant::from_ticks(self.0.wrapping_sub(rhs.0))
+    }
+}
+
+impl Add for Ticks {
+    type Output = Ticks;
+
+    fn add(self, rhs: Ticks) -> Ticks {
+        Ticks(self.0 + rhs.0)
+    }
+}
+
+/// Rounds up to a nanosecond.
+impl From<Ticks> for Duration {
+    fn from(ticks: Ticks) -> Self {
+        // 63.8976 ticks in a nanosecond.
+        let (seconds, rest) = (ticks.0 / 63_897_600_000, ticks.0 % 63_897_600_000);
+        Self::from_secs(seconds) + Self::from_nanos((rest * 10_000).div_ceil(638_976))
     }
 }
 

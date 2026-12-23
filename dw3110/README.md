@@ -10,6 +10,7 @@ It can:
 - start sending or receiving at an exact time
 - send a frame and receive the answer straight away
 - turn the timestamps into a distance
+- tell you how long a frame takes, to choose reply times and timeouts
 - tell you how strongly each frame came in
 - protect receive times from attackers with a scrambled timestamp sequence (STS)
 - ignore frames for other boards, without waking the processor
