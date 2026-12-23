@@ -6,6 +6,7 @@ mod config;
 mod error;
 pub mod ranging;
 mod regs;
+mod signal;
 mod time;
 
 use core::future::{Future, pending};
@@ -22,6 +23,8 @@ pub use config::{
 };
 pub use error::{BadFrame, Error};
 use regs::{Command, Reg, otp, otp_cfg, status, sys_cfg};
+use signal::DIAGNOSTICS;
+pub use signal::Signal;
 pub use time::{Instant, Ticks};
 
 /// Length of a register address on the bus.
@@ -60,6 +63,7 @@ pub enum Start {
 
 /// A received frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Frame<'a> {
     /// The payload, without the checksum.
@@ -72,6 +76,8 @@ pub struct Frame<'a> {
     pub received_at: Instant,
     /// How the sender's clock compares with ours.
     pub clock_offset: ClockOffset,
+    /// How strongly the frame came in.
+    pub signal: Signal,
 }
 
 /// How much faster the other board's clock runs, in units of 2⁻²⁶.
@@ -413,6 +419,10 @@ where
         }
         self.write_u16(regs::TX_ANTD, tx_delay).await?;
         self.write_u16(regs::RX_ANTD, rx_delay).await?;
+        // Have the chip keep its measurements of each signal.
+        let cia_conf = self.read_u32(regs::RX_ANTD).await?;
+        self.write_u32(regs::RX_ANTD, cia_conf & !regs::CIA_CONF_MINIMAL)
+            .await?;
         self.tx_antenna_delay = Ticks::new(u64::from(tx_delay));
         Ok(())
     }
@@ -658,7 +668,17 @@ where
             }
         };
         let received_at = Instant::from_le_bytes(time);
-        let clock_offset = ClockOffset::from_register(self.read_u16(regs::CIA_DIAG_0).await?);
+        let mut diagnostics = [0; DIAGNOSTICS];
+        self.spi
+            .transaction(&mut [
+                Operation::Write(&regs::CIA_DIAG_0.header(false)),
+                Operation::Read(&mut diagnostics),
+            ])
+            .await
+            .map_err(Error::Spi)?;
+        let clock_offset =
+            ClockOffset::from_register(u16::from_le_bytes([diagnostics[0], diagnostics[1]]));
+        let signal = Signal::new(&diagnostics, self.read_u32(regs::DGC_DBG).await?);
         self.finish().await?;
         if let Some(problem) = problem {
             return Err(Error::BadFrame(problem));
@@ -667,6 +687,7 @@ where
             payload,
             received_at,
             clock_offset,
+            signal,
         }))
     }
 

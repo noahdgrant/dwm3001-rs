@@ -62,6 +62,7 @@ pub const DGC_CFG0: Reg = Reg(0x03, 0x1c);
 pub const DGC_CFG1: Reg = Reg(0x03, 0x20);
 /// The first of seven words.
 pub const DGC_LUT: Reg = Reg(0x03, 0x38);
+pub const DGC_DBG: Reg = Reg(0x03, 0x60);
 pub const RX_CAL: Reg = Reg(0x04, 0x0c);
 pub const RX_CAL_RESI: Reg = Reg(0x04, 0x14);
 pub const RX_CAL_RESQ: Reg = Reg(0x04, 0x1c);
@@ -95,6 +96,8 @@ pub const STS_TS: Reg = Reg(0x0c, 0x08);
 pub const CIA_DIAG_0: Reg = Reg(0x0c, 0x20);
 /// The receive antenna delay, in the low half of CIA_CONF.
 pub const RX_ANTD: Reg = Reg(0x0e, 0x00);
+/// MINDIAG, also in CIA_CONF: keep no diagnostics of received frames.
+pub const CIA_CONF_MINIMAL: u32 = 1 << 20;
 /// STS_MNTH, in the third byte of STS_CONF_0.
 pub const STS_MINIMUM_THRESHOLD: Reg = Reg(0x0e, 0x14);
 /// RES_B0, in the first byte of STS_CONF_1.
