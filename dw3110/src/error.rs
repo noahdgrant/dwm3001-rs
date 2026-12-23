@@ -49,7 +49,8 @@ pub enum BadFrame {
     Payload,
     /// The checksum was wrong.
     Checksum,
-    /// The frame was fine, but the chip could not work out when it came in.
+    /// The frame was fine, but the chip could not work out when it came in, or
+    /// does not trust the time that it found.
     Timestamp,
 }
 

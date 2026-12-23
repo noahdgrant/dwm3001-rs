@@ -65,6 +65,10 @@ pub struct Frame<'a> {
     /// The payload, without the checksum.
     pub payload: &'a [u8],
     /// When the frame reached the antenna.
+    ///
+    /// Once in a while the chip mistakes noise for the start of the signal, and
+    /// this is tens of nanoseconds early. The chip does not always notice, so
+    /// [filter your distances](crate::ranging).
     pub received_at: Instant,
     /// How the sender's clock compares with ours.
     pub clock_offset: ClockOffset,
@@ -597,9 +601,13 @@ where
             ])
             .await
             .map_err(Error::Spi)?;
-        let received_at = self.read_instant(regs::RX_TIME).await?;
+        let [time @ .., _, _, flags] = self.read::<8>(regs::IP_TS).await?;
+        let received_at = Instant::from_le_bytes(time);
         let clock_offset = ClockOffset::from_register(self.read_u16(regs::CIA_DIAG_0).await?);
         self.finish().await?;
+        if flags & regs::IP_TS_UNRELIABLE != 0 {
+            return Err(Error::BadFrame(BadFrame::Timestamp));
+        }
         Ok(Some(Frame {
             payload,
             received_at,

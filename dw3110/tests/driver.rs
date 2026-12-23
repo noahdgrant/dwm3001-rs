@@ -484,7 +484,9 @@ fn a_late_start_is_an_error() {
 fn receive_returns_the_frame() {
     let (chip, mut radio) = ready_radio(Config::default());
     chip.air(Air::Frame(b"hello".to_vec()));
-    chip.0.borrow_mut().set((0x00, 0x64), &[5, 4, 3, 2, 1]);
+    chip.0
+        .borrow_mut()
+        .set((0x0c, 0x00), &[5, 4, 3, 2, 1, 0xff, 0xff, 0xe0]);
     // -1, in 13 bits, with rubbish above them.
     chip.0.borrow_mut().set((0x0c, 0x20), &[0xff, 0xbf]);
     let mut buffer = [0; 8];
@@ -494,6 +496,20 @@ fn receive_returns_the_frame() {
     assert_eq!(frame.clock_offset.raw(), -1);
     assert_eq!(chip.take_commands(), [0x02]);
     assert!(!chip.0.borrow().interrupt());
+}
+
+#[test]
+fn receive_rejects_a_time_that_the_chip_does_not_trust() {
+    let (chip, mut radio) = ready_radio(Config::default());
+    chip.air(Air::Frame(b"hello".to_vec()));
+    let mut buffer = [0; 8];
+    for flag in 0..5 {
+        chip.0.borrow_mut().set((0x0c, 0x07), &[1 << flag]);
+        let result = block_on(radio.receive(&mut buffer, Start::Now, None));
+        assert_eq!(result, Err(Error::BadFrame(BadFrame::Timestamp)));
+    }
+    chip.0.borrow_mut().set((0x0c, 0x07), &[0]);
+    assert!(block_on(radio.receive(&mut buffer, Start::Now, None)).is_ok());
 }
 
 #[test]

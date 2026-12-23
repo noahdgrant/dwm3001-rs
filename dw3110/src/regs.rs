@@ -45,7 +45,6 @@ pub const RX_FWTO: Reg = Reg(0x00, 0x34);
 pub const SYS_ENABLE: Reg = Reg(0x00, 0x3c);
 pub const SYS_STATUS: Reg = Reg(0x00, 0x44);
 pub const RX_FINFO: Reg = Reg(0x00, 0x4c);
-pub const RX_TIME: Reg = Reg(0x00, 0x64);
 pub const TX_TIME: Reg = Reg(0x00, 0x74);
 pub const TX_ANTD: Reg = Reg(0x01, 0x04);
 pub const TX_POWER: Reg = Reg(0x01, 0x0c);
@@ -78,6 +77,11 @@ pub const AON_CFG: Reg = Reg(0x0a, 0x14);
 pub const OTP_ADDR: Reg = Reg(0x0b, 0x04);
 pub const OTP_CFG: Reg = Reg(0x0b, 0x08);
 pub const OTP_RDATA: Reg = Reg(0x0b, 0x10);
+/// The time a frame came in, from its preamble: five bytes of time, two of
+/// phase, and one of [`IP_TS_UNRELIABLE`] flags.
+pub const IP_TS: Reg = Reg(0x0c, 0x00);
+/// The reasons not to trust the time in [`IP_TS`].
+pub const IP_TS_UNRELIABLE: u8 = 0x1f;
 pub const CIA_DIAG_0: Reg = Reg(0x0c, 0x20);
 /// The receive antenna delay, in the low half of CIA_CONF.
 pub const RX_ANTD: Reg = Reg(0x0e, 0x00);

@@ -6,6 +6,14 @@
 //!
 //! The results are in metres. Boards that are very close can give a result
 //! slightly below zero.
+//!
+//! Expect a wrong result now and then, metres too short, when the chip gets the
+//! time of a frame wrong. Use the median of a few results, or drop those that
+//! are far from the ones around them.
+//!
+//! When something blocks the straight line between the antennas, even a hand,
+//! the chip can time a reflection instead. Results are then too long, and
+//! filtering does not help if it happens to most frames.
 
 use crate::ClockOffset;
 use crate::time::Ticks;
