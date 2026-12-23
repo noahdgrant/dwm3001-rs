@@ -19,7 +19,7 @@ let mut radio = Dw3110::new(uwb.spi, uwb.irq, Delay);
 radio.init(dw3110::Config::default()).await?;
 ```
 
-`Dw3110` is from the [`dw3110`](https://github.com/noahdgrant/dwm3001-rs/tree/main/dw3110)
+`Dw3110` is from the [`dw3110`](https://github.com/noahdgrant/dwm3001c-rs/tree/main/dw3110)
 crate. Other drivers work too: `uwb.spi` is an ordinary `embedded-hal` SPI device, both
 blocking and async.
 

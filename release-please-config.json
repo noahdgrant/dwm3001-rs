@@ -40,12 +40,12 @@
         },
         {
           "type": "toml",
-          "path": "examples/ble/Cargo.lock",
+          "path": "dwm3001cdk/examples/ble/Cargo.lock",
           "jsonpath": "$.package[?(@.name.value=='dwm3001c')].version"
         },
         {
           "type": "toml",
-          "path": "examples/ble/Cargo.lock",
+          "path": "dwm3001cdk/examples/ble/Cargo.lock",
           "jsonpath": "$.package[?(@.name.value=='dwm3001cdk')].version"
         }
       ]
