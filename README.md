@@ -67,6 +67,13 @@ module by default, so name your own target:
 cargo test -p dw3110 --target x86_64-unknown-linux-gnu
 ```
 
+## Releasing
+
+The three crates share one version. [release-please](https://github.com/googleapis/release-please)
+keeps a release pull request open, with the next version and the changelog, from the
+[Conventional Commits](https://www.conventionalcommits.org) on `main`. Merging it tags the
+release and publishes the crates to crates.io.
+
 ## License
 
 [MIT](LICENSE)
