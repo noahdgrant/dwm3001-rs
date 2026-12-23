@@ -54,14 +54,22 @@ If the distances are off by the same amount everywhere, for example because of a
 `calibrate_antenna_delay` on one board and `ranging_responder` on the other. It logs the antenna
 delay to use.
 
-The Bluetooth LE example is a package of its own, and also needs `libclang` to build:
+The Bluetooth LE examples are a package of their own, and also need `libclang` to build:
 
 ```sh
 cd dwm3001cdk/examples/ble
 cargo run --release
 ```
 
-It links Nordic's proprietary Bluetooth controller, which has its own licence.
+With two boards, `secure_lock` and `secure_key` in that package pair over Bluetooth LE, share a
+new secret, and then measure the distance securely with it:
+
+```sh
+cargo run --release --bin secure_lock
+cargo run --release --bin secure_key
+```
+
+They link Nordic's proprietary Bluetooth controller, which has its own licence.
 
 ## Tests
 

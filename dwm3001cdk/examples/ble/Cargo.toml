@@ -1,29 +1,36 @@
 [package]
 name = "dwm3001cdk-examples-ble"
-description = "Bluetooth LE example for the Qorvo DWM3001CDK"
+description = "Bluetooth LE examples for the Qorvo DWM3001CDK"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
 publish = false
+default-run = "dwm3001cdk-examples-ble"
 
 # Its own workspace: see the note in the root Cargo.toml.
 [workspace]
 
 [dependencies]
+aes = { version = "0.9.4", default-features = false }
+cmac = "0.8.0"
 cortex-m = "0.7.7"
 cortex-m-rt = "0.7.5"
 defmt = "1.0.1"
 defmt-rtt = "1.0.0"
+dw3110 = { path = "../../../dw3110", features = ["defmt"] }
 dwm3001cdk = { path = "../..", features = ["defmt"] }
 embassy-executor = { version = "0.10.0", features = ["defmt", "executor-thread", "platform-cortex-m"] }
 embassy-futures = "0.1.2"
 embassy-nrf = { version = "0.11.0", features = ["nrf52833", "unstable-pac"] }
+embassy-sync = "0.8.0"
 embassy-time = { version = "0.5.1", features = ["defmt-timestamp-uptime"] }
+embedded-hal-async = "1.0.0"
 nrf-mpsl = { version = "0.4.0", features = ["critical-section-impl", "defmt", "nrf52833"] }
-nrf-sdc = { version = "0.4.0", features = ["defmt", "nrf52833", "peripheral"] }
+nrf-sdc = { version = "0.4.0", features = ["defmt", "multirole", "nrf52833"] }
 panic-probe = { version = "1.0.0", features = ["print-defmt"] }
+rand_chacha = { version = "0.3.1", default-features = false }
 static_cell = "2.1.1"
-trouble-host = { version = "0.8.0", default-features = false, features = ["default-packet-pool", "defmt", "gatt", "peripheral"] }
+trouble-host = { version = "0.8.0", default-features = false, features = ["central", "default-packet-pool", "defmt", "derive", "gatt", "peripheral", "security"] }
 
 [profile.release]
 debug = 2
