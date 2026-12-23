@@ -25,6 +25,24 @@ pub struct Config {
     /// Allow 1021 bytes in a frame instead of 125. This is not part of the
     /// 802.15.4 UWB standard.
     pub extended_frames: bool,
+    /// Save power while waiting for a frame: listen for a moment, pause for this
+    /// many microseconds, and so on (SNIFF mode). Zero listens all the time.
+    ///
+    /// [`receive`](crate::Dw3110::receive) and
+    /// [`receive_until`](crate::Dw3110::receive_until) do this.
+    /// [`transmit_then_receive`](crate::Dw3110::transmit_then_receive) always
+    /// listens all the time, because its answer comes soon.
+    ///
+    /// The receiver has to catch the preamble in one of those moments, so the
+    /// pause depends on the sender's
+    /// [`preamble_length`](Self::preamble_length). With a good signal, no frames
+    /// were lost in our tests with a pause of up to 16 µs for 64 symbols, 64 µs
+    /// for 128, 180 µs for 256, and 250 µs for 512 and more. With a weak signal,
+    /// expect to lose frames sooner.
+    ///
+    /// The chip listens for about 33 µs at a time, or 130 µs if the preamble is
+    /// 1024 symbols or longer.
+    pub sniff_off_micros: u8,
     /// Add a scrambled timestamp sequence (STS) of this length to every frame,
     /// and take receive times from it: see [`Dw3110::set_sts`](crate::Dw3110::set_sts).
     ///

@@ -44,6 +44,9 @@ impl Signal {
     }
 
     /// The power of the whole signal in dBm, with all its reflections.
+    ///
+    /// This is negative infinity if the chip heard too little of the preamble to
+    /// tell, which happens with short preambles.
     pub fn power_dbm(&self) -> f32 {
         // Section 4.7.2.
         self.dbm(self.area as f32 * (1u32 << 21) as f32)

@@ -44,6 +44,11 @@ const DEFAULT_XTAL_TRIM: u8 = 0x2e;
 /// DGC_CFG0, which also shows whether the OTP holds receiver settings.
 const RX_TUNE: u32 = 0x1000_0240;
 
+/// How long a burst of listening lasts in SNIFF mode. The chip adds one to this
+/// number of preamble acquisition chunks. The manual allows 2 as well, but then the
+/// chip never recognises an STS, except with the longest chunks.
+const SNIFF_ON: u8 = 3;
+
 /// When to start sending or receiving.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -117,6 +122,25 @@ enum State {
     Busy,
 }
 
+/// What the module maker measured, with your own values where you gave them.
+#[derive(Clone, Copy, Default)]
+struct Calibration {
+    /// `None` if there is no regulator calibration either.
+    bias: Option<u16>,
+    xtal: u8,
+    pll: Option<u32>,
+    has_rx_tune: bool,
+    tx_power: Option<u32>,
+    tx_antenna_delay: u16,
+    rx_antenna_delay: u16,
+}
+
+impl Calibration {
+    fn tx_antenna_delay(&self) -> Ticks {
+        Ticks::new(u64::from(self.tx_antenna_delay))
+    }
+}
+
 /// What ended a wait for the interrupt line.
 enum Waited {
     Interrupt,
@@ -141,9 +165,9 @@ pub struct Dw3110<Spi, Irq, Delay> {
     irq: Irq,
     delay: Delay,
     config: Config,
-    tx_antenna_delay: Ticks,
-    rx_antenna_delay: u16,
+    calibration: Calibration,
     has_sts_key: bool,
+    sniffs: bool,
     state: State,
 }
 
@@ -162,9 +186,9 @@ where
             irq,
             delay,
             config: Config::default(),
-            tx_antenna_delay: Ticks::new(0),
-            rx_antenna_delay: 0,
+            calibration: Calibration::default(),
             has_sts_key: false,
+            sniffs: false,
             state: State::Uninitialised,
         }
     }
@@ -176,6 +200,8 @@ where
     pub async fn init(&mut self, config: Config) -> Result<(), Spi, Irq> {
         self.state = State::Uninitialised;
         self.config = config;
+        self.check_ready().await?;
+        self.read_calibration().await?;
         self.start_up().await
     }
 
@@ -303,16 +329,17 @@ where
     ///
     /// Use it to put the time a frame is sent inside that same frame.
     pub fn send_time(&self, wanted: Instant) -> Instant {
-        let start = wanted - self.tx_antenna_delay;
-        Instant::from_ticks(u64::from(start.start_time()) << 8) + self.tx_antenna_delay
+        let start = wanted - self.calibration.tx_antenna_delay();
+        Instant::from_ticks(u64::from(start.start_time()) << 8)
+            + self.calibration.tx_antenna_delay()
     }
 
     /// The antenna delay in use, as [`AntennaDelay::Ticks`]. It is zero before
     /// [`init`](Self::init).
     pub fn antenna_delay(&self) -> AntennaDelay {
         AntennaDelay::Ticks {
-            tx: self.tx_antenna_delay.get() as u16,
-            rx: self.rx_antenna_delay,
+            tx: self.calibration.tx_antenna_delay,
+            rx: self.calibration.rx_antenna_delay,
         }
     }
 
@@ -343,12 +370,12 @@ where
             .transaction(&mut [Operation::DelayNs(WAKE_UP_NS)])
             .await
             .map_err(Error::Spi)?;
+        self.check_ready().await?;
         self.start_up().await
     }
 
-    /// Takes the chip from just reset to ready.
-    async fn start_up(&mut self) -> Result<(), Spi, Irq> {
-        self.has_sts_key = false;
+    /// Waits until the chip has started, and checks that it did.
+    async fn check_ready(&mut self) -> Result<(), Spi, Irq> {
         // The chip raises its interrupt line when it is ready for SPI.
         match self.wait(Some(START_UP_MS), pending()).await? {
             Waited::Interrupt => {}
@@ -363,7 +390,13 @@ where
         if self.read_u32(regs::SYS_STATUS).await? & status::SPI_READY == 0 {
             return Err(Error::NotReady);
         }
+        Ok(())
+    }
 
+    /// Takes the chip from just started to ready.
+    async fn start_up(&mut self) -> Result<(), Spi, Irq> {
+        self.has_sts_key = false;
+        self.sniffs = false;
         self.load_calibration().await?;
         self.configure_radio().await?;
         self.lock_pll().await?;
@@ -373,8 +406,9 @@ where
         self.finish().await
     }
 
-    /// Copies the factory calibration from the OTP to the registers.
-    async fn load_calibration(&mut self) -> Result<(), Spi, Irq> {
+    /// Reads the factory calibration from the OTP. This takes a while, so the
+    /// driver remembers it for when the chip wakes up.
+    async fn read_calibration(&mut self) -> Result<(), Spi, Irq> {
         let ldo_low = self.read_otp(otp::LDO_TUNE_LOW).await?;
         let ldo_high = self.read_otp(otp::LDO_TUNE_HIGH).await?;
         let bias = (self.read_otp(otp::BIAS_TUNE).await? >> 16) as u16 & 0x1f;
@@ -387,7 +421,7 @@ where
             TxPower::Register(value) => Some(value),
             TxPower::Factory => programmed(self.read_otp(channel.tx_power_address()).await?),
         };
-        let (tx_delay, rx_delay) = match self.config.antenna_delay {
+        let (tx_antenna_delay, rx_antenna_delay) = match self.config.antenna_delay {
             AntennaDelay::Ticks { tx, rx } => (tx, rx),
             AntennaDelay::Factory => {
                 programmed(self.read_otp(channel.antenna_delay_address()).await?)
@@ -397,19 +431,35 @@ where
             }
         };
 
-        if ldo_low != 0 && ldo_high != 0 && bias != 0 {
+        self.calibration = Calibration {
+            bias: (ldo_low != 0 && ldo_high != 0 && bias != 0).then_some(bias),
+            xtal: if xtal == 0 { DEFAULT_XTAL_TRIM } else { xtal },
+            pll: (pll != 0).then_some(pll),
+            has_rx_tune: rx_tune == RX_TUNE,
+            tx_power,
+            tx_antenna_delay,
+            rx_antenna_delay,
+        };
+        Ok(())
+    }
+
+    /// Copies the calibration to the registers.
+    async fn load_calibration(&mut self) -> Result<(), Spi, Irq> {
+        let calibration = self.calibration;
+        let channel = self.config.channel;
+
+        if let Some(bias) = calibration.bias {
             self.write_u16(regs::OTP_CFG, otp_cfg::LOAD_LDO | otp_cfg::LOAD_BIAS)
                 .await?;
             let reserved = self.read_u16(regs::BIAS_CTRL).await? & !0x1f;
             self.write_u16(regs::BIAS_CTRL, reserved | bias).await?;
         }
-        let xtal = if xtal == 0 { DEFAULT_XTAL_TRIM } else { xtal };
-        self.write(regs::XTAL, &[xtal]).await?;
-        if pll != 0 {
+        self.write(regs::XTAL, &[calibration.xtal]).await?;
+        if let Some(pll) = calibration.pll {
             self.write_u32(regs::PLL_CC, pll).await?;
         }
 
-        if rx_tune == RX_TUNE {
+        if calibration.has_rx_tune {
             let channel_9 = match channel {
                 Channel::Ch5 => 0,
                 Channel::Ch9 => otp_cfg::CHANNEL_9,
@@ -425,18 +475,17 @@ where
             }
         }
 
-        if let Some(value) = tx_power {
+        if let Some(value) = calibration.tx_power {
             self.write_u32(regs::TX_POWER, value).await?;
         }
-        self.write_u16(regs::TX_ANTD, tx_delay).await?;
-        self.write_u16(regs::RX_ANTD, rx_delay).await?;
+        self.write_u16(regs::TX_ANTD, calibration.tx_antenna_delay)
+            .await?;
+        self.write_u16(regs::RX_ANTD, calibration.rx_antenna_delay)
+            .await?;
         // Have the chip keep its measurements of each signal.
         let cia_conf = self.read_u32(regs::RX_ANTD).await?;
         self.write_u32(regs::RX_ANTD, cia_conf & !regs::CIA_CONF_MINIMAL)
-            .await?;
-        self.tx_antenna_delay = Ticks::new(u64::from(tx_delay));
-        self.rx_antenna_delay = rx_delay;
-        Ok(())
+            .await
     }
 
     async fn configure_radio(&mut self) -> Result<(), Spi, Irq> {
@@ -545,6 +594,7 @@ where
             return Err(Error::PayloadTooLong);
         }
         self.prepare().await?;
+        self.sniff(false).await?;
         self.spi
             .transaction(&mut [
                 Operation::Write(&regs::TX_BUFFER.header(true)),
@@ -564,9 +614,22 @@ where
     ) -> Result<(), Spi, Irq> {
         let units = timeout_units(timeout).ok_or(Error::TimeoutTooLong)?;
         self.prepare().await?;
+        self.sniff(true).await?;
         self.set_rx_timeout(units).await?;
         self.write_u32(regs::SYS_ENABLE, status::RX_ENDED).await?;
         self.start(start, Command::Rx, Command::DelayedRx).await
+    }
+
+    /// Turns SNIFF mode on, if the settings ask for it, or off. It has to be off to
+    /// send: otherwise the chip sometimes sends a wrong STS.
+    async fn sniff(&mut self, on: bool) -> Result<(), Spi, Irq> {
+        let pause = self.config.sniff_off_micros;
+        if pause != 0 && self.sniffs != on {
+            let value = if on { [SNIFF_ON, pause] } else { [0, 0] };
+            self.write(regs::RX_SNIFF, &value).await?;
+            self.sniffs = on;
+        }
+        Ok(())
     }
 
     /// Sets the receive timeout. Zero turns it off.
@@ -596,7 +659,7 @@ where
         };
         let at = match now {
             Command::Rx => at,
-            _ => at - self.tx_antenna_delay,
+            _ => at - self.calibration.tx_antenna_delay(),
         };
         self.write_u32(regs::DX_TIME, at.start_time()).await?;
         self.state = State::Busy;
