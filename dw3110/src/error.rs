@@ -1,0 +1,78 @@
+use core::fmt;
+
+/// What went wrong.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum Error<Spi, Irq> {
+    /// The SPI bus failed.
+    Spi(Spi),
+    /// The interrupt pin failed.
+    Irq(Irq),
+    /// The chip did not report that it is ready. Reset it before
+    /// [`init`](crate::Dw3110::init), and check the wiring.
+    NotReady,
+    /// Something else than a DW3110 answered, with this device ID.
+    WrongDevice(u32),
+    /// The chip's PLL did not lock.
+    PllUnlocked,
+    /// The chip could not calibrate its receiver.
+    CalibrationFailed,
+    /// The driver needs [`init`](crate::Dw3110::init) or
+    /// [`wake`](crate::Dw3110::wake) first.
+    NotRunning,
+    /// The payload does not fit in a frame.
+    PayloadTooLong,
+    /// The received payload does not fit in the buffer. This is its length.
+    BufferTooSmall(usize),
+    /// The chip cannot time this long. The limit is about 1.07 seconds.
+    TimeoutTooLong,
+    /// The start time was too close or already over. Nothing was sent.
+    StartPassed,
+    /// No frame came in time.
+    Timeout,
+    /// A frame came in damaged, or noise looked like one.
+    BadFrame(BadFrame),
+    /// The chip stopped answering. Reset it and call
+    /// [`init`](crate::Dw3110::init).
+    NoResponse,
+}
+
+/// How a received frame was damaged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum BadFrame {
+    /// There was a preamble, but no start of frame. Noise often causes this.
+    NoStart,
+    /// The PHY header was damaged.
+    Header,
+    /// The payload was too damaged to decode.
+    Payload,
+    /// The checksum was wrong.
+    Checksum,
+    /// The frame was fine, but the chip could not work out when it came in, or
+    /// does not trust the time that it found.
+    Timestamp,
+}
+
+impl<Spi: fmt::Debug, Irq: fmt::Debug> fmt::Display for Error<Spi, Irq> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Spi(e) => write!(f, "SPI error: {e:?}"),
+            Error::Irq(e) => write!(f, "interrupt pin error: {e:?}"),
+            Error::NotReady => f.write_str("the chip is not ready"),
+            Error::WrongDevice(id) => write!(f, "unexpected device ID {id:#010x}"),
+            Error::PllUnlocked => f.write_str("the PLL did not lock"),
+            Error::CalibrationFailed => f.write_str("the receiver calibration failed"),
+            Error::NotRunning => f.write_str("the chip is asleep or not initialised"),
+            Error::PayloadTooLong => f.write_str("the payload is too long"),
+            Error::BufferTooSmall(n) => write!(f, "the buffer is too small for {n} bytes"),
+            Error::TimeoutTooLong => f.write_str("the timeout is too long"),
+            Error::StartPassed => f.write_str("the start time has passed"),
+            Error::Timeout => f.write_str("no frame came in time"),
+            Error::BadFrame(e) => write!(f, "bad frame: {e:?}"),
+            Error::NoResponse => f.write_str("the chip stopped responding"),
+        }
+    }
+}
+
+impl<Spi: fmt::Debug, Irq: fmt::Debug> core::error::Error for Error<Spi, Irq> {}

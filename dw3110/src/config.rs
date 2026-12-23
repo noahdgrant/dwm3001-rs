@@ -1,0 +1,260 @@
+//! Radio settings. Both ends of a link need the same ones.
+
+use crate::regs::{otp, sys_cfg};
+
+/// Radio settings.
+///
+/// Everything except [`tx_power`](Self::tx_power) and
+/// [`antenna_delay`](Self::antenna_delay) must match on both ends of a link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Config {
+    /// Radio channel.
+    pub channel: Channel,
+    /// Preamble code. Links with different codes barely hear each other.
+    pub preamble_code: PreambleCode,
+    /// Preamble length. Longer reaches further and takes longer to send.
+    pub preamble_length: PreambleLength,
+    /// Start-of-frame delimiter.
+    pub sfd: Sfd,
+    /// Data rate.
+    pub data_rate: DataRate,
+    /// Send the PHY header at 6.8 Mb/s too, when that is the data rate. Off is
+    /// what the 802.15.4 standard asks for.
+    pub fast_header: bool,
+    /// Allow 1021 bytes in a frame instead of 125. This is not part of the
+    /// 802.15.4 UWB standard.
+    pub extended_frames: bool,
+    /// Transmit power.
+    pub tx_power: TxPower,
+    /// Antenna delay.
+    pub antenna_delay: AntennaDelay,
+}
+
+/// Radio channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum Channel {
+    /// 6489.6 MHz.
+    Ch5,
+    /// 7987.2 MHz.
+    #[default]
+    Ch9,
+}
+
+/// Preamble code, for a 64 MHz pulse repetition frequency.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[repr(u8)]
+pub enum PreambleCode {
+    /// Code 9.
+    #[default]
+    Code9 = 9,
+    /// Code 10.
+    Code10 = 10,
+    /// Code 11.
+    Code11 = 11,
+    /// Code 12.
+    Code12 = 12,
+}
+
+/// Preamble length in symbols of about 1 µs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[repr(u16)]
+pub enum PreambleLength {
+    /// 64 symbols.
+    #[default]
+    Symbols64 = 64,
+    /// 128 symbols.
+    Symbols128 = 128,
+    /// 256 symbols.
+    Symbols256 = 256,
+    /// 512 symbols.
+    Symbols512 = 512,
+    /// 1024 symbols.
+    Symbols1024 = 1024,
+    /// 1536 symbols.
+    Symbols1536 = 1536,
+    /// 2048 symbols.
+    Symbols2048 = 2048,
+    /// 4096 symbols.
+    Symbols4096 = 4096,
+}
+
+/// Start-of-frame delimiter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[repr(u8)]
+pub enum Sfd {
+    /// 802.15.4a, 8 symbols.
+    Ieee802154a = 0,
+    /// Decawave's own, 8 symbols.
+    Decawave8 = 1,
+    /// Decawave's own, 16 symbols.
+    Decawave16 = 2,
+    /// 802.15.4z, 8 symbols.
+    #[default]
+    Ieee802154z = 3,
+}
+
+/// Data rate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[repr(u8)]
+pub enum DataRate {
+    /// 850 kb/s.
+    Kbps850 = 0,
+    /// 6.81 Mb/s.
+    #[default]
+    Mbps6_8 = 1,
+}
+
+/// Transmit power.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum TxPower {
+    /// The value the module maker stored in the chip, or the chip's reset value
+    /// if there is none.
+    #[default]
+    Factory,
+    /// A value for the TX_POWER register. You are responsible for staying within
+    /// the limits of your region.
+    Register(u32),
+}
+
+/// The time a signal takes between the chip and the antenna, in ticks of about
+/// 15.65 ps. Ranging needs it: 1 tick too few adds about 5 mm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum AntennaDelay {
+    /// The values the module maker stored in the chip, or Qorvo's default of
+    /// 16390 if there are none.
+    #[default]
+    Factory,
+    /// Delays that you measured.
+    Ticks {
+        /// Transmit delay.
+        tx: u16,
+        /// Receive delay.
+        rx: u16,
+    },
+}
+
+/// Preamble acquisition chunk.
+#[derive(Clone, Copy)]
+struct Pac {
+    symbols: u16,
+    code: u16,
+}
+
+impl Config {
+    /// The longest payload that fits in a frame, without the checksum.
+    pub const fn max_payload(&self) -> usize {
+        if self.extended_frames { 1021 } else { 125 }
+    }
+
+    pub(crate) fn sys_cfg(&self) -> u32 {
+        let mut value = sys_cfg::DISABLE_DOUBLE_BUFFER | sys_cfg::TIMESTAMP_FROM_PREAMBLE;
+        if self.extended_frames {
+            value |= sys_cfg::EXTENDED_FRAMES;
+        }
+        if self.fast_header {
+            value |= sys_cfg::FAST_PHR;
+        }
+        value
+    }
+
+    pub(crate) fn chan_ctrl(&self) -> u16 {
+        let code = self.preamble_code as u16;
+        let channel = match self.channel {
+            Channel::Ch5 => 0,
+            Channel::Ch9 => 1,
+        };
+        code << 8 | code << 3 | (self.sfd as u16) << 1 | channel
+    }
+
+    /// TX_FCTRL for a frame of `length` bytes, counting the checksum.
+    pub(crate) fn tx_fctrl(&self, length: u16) -> u32 {
+        let preamble = match self.preamble_length {
+            PreambleLength::Symbols64 => 0b0001,
+            PreambleLength::Symbols128 => 0b0101,
+            PreambleLength::Symbols256 => 0b1001,
+            PreambleLength::Symbols512 => 0b1101,
+            PreambleLength::Symbols1024 => 0b0010,
+            PreambleLength::Symbols1536 => 0b0110,
+            PreambleLength::Symbols2048 => 0b1010,
+            PreambleLength::Symbols4096 => 0b0011,
+        };
+        preamble << 12 | (self.data_rate as u32) << 10 | u32::from(length)
+    }
+
+    fn pac(&self) -> Pac {
+        let (symbols, code) = match (self.preamble_length as u16, self.data_rate) {
+            (1024.., _) => (32, 2),
+            (128.., DataRate::Kbps850) => (16, 1),
+            _ => (8, 0),
+        };
+        Pac { symbols, code }
+    }
+
+    pub(crate) fn pac_code(&self) -> u16 {
+        self.pac().code
+    }
+
+    /// How many symbols to look for the SFD (section 8.2.7.2).
+    pub(crate) fn sfd_timeout(&self) -> u16 {
+        let sfd = match self.sfd {
+            Sfd::Decawave16 => 16,
+            _ => 8,
+        };
+        self.preamble_length as u16 + 1 + sfd - self.pac().symbols
+    }
+
+    /// Whether the chip's receiver settings for long preambles fit better.
+    pub(crate) fn long_preamble(&self) -> bool {
+        self.preamble_length as u16 >= 256
+    }
+}
+
+impl Channel {
+    pub(crate) fn rf_tx_ctrl_2(self) -> u32 {
+        match self {
+            Channel::Ch5 => 0x1c07_1134,
+            Channel::Ch9 => 0x1c01_0034,
+        }
+    }
+
+    pub(crate) fn pll_cfg(self) -> u16 {
+        match self {
+            Channel::Ch5 => 0x1f3c,
+            Channel::Ch9 => 0x0f3c,
+        }
+    }
+
+    /// Receiver gain table (table 24).
+    pub(crate) fn gain_table(self) -> [u32; 7] {
+        match self {
+            Channel::Ch5 => [
+                0x1c0fd, 0x1c43e, 0x1c6be, 0x1c77e, 0x1cf36, 0x1cfb5, 0x1cff5,
+            ],
+            Channel::Ch9 => [
+                0x2a8fe, 0x2ac36, 0x2a5fe, 0x2af3e, 0x2af7d, 0x2afb5, 0x2afb5,
+            ],
+        }
+    }
+
+    pub(crate) fn tx_power_address(self) -> u16 {
+        match self {
+            Channel::Ch5 => otp::TX_POWER_CH5,
+            Channel::Ch9 => otp::TX_POWER_CH9,
+        }
+    }
+
+    pub(crate) fn antenna_delay_address(self) -> u16 {
+        match self {
+            Channel::Ch5 => otp::ANTENNA_DELAY_CH5,
+            Channel::Ch9 => otp::ANTENNA_DELAY_CH9,
+        }
+    }
+}

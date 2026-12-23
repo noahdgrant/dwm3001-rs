@@ -1,0 +1,639 @@
+//! Runs the driver against a simulated chip.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::future::{Future, pending, ready};
+use std::rc::Rc;
+use std::time::Duration;
+
+use dw3110::{
+    AntennaDelay, BadFrame, Channel, Config, DataRate, Dw3110, Error, Instant, PreambleLength,
+    Start, Ticks, TxPower,
+};
+use embassy_futures::block_on;
+use embedded_hal::digital;
+use embedded_hal::spi::{self, Operation};
+use embedded_hal_async::delay::DelayNs;
+use embedded_hal_async::digital::Wait;
+use embedded_hal_async::spi::SpiDevice;
+
+const SYS_CFG: (u8, u8) = (0x00, 0x10);
+const SYS_TIME: (u8, u8) = (0x00, 0x1c);
+const TX_FCTRL: (u8, u8) = (0x00, 0x24);
+const DX_TIME: (u8, u8) = (0x00, 0x2c);
+const RX_FWTO: (u8, u8) = (0x00, 0x34);
+const SYS_ENABLE: (u8, u8) = (0x00, 0x3c);
+const SYS_STATUS: (u8, u8) = (0x00, 0x44);
+const TX_TIME: (u8, u8) = (0x00, 0x74);
+const TX_ANTD: (u8, u8) = (0x01, 0x04);
+const TX_POWER: (u8, u8) = (0x01, 0x0c);
+const CHAN_CTRL: (u8, u8) = (0x01, 0x14);
+const DTUNE0: (u8, u8) = (0x06, 0x00);
+const RX_SFD_TOC: (u8, u8) = (0x06, 0x02);
+const AON_CTRL: (u8, u8) = (0x0a, 0x04);
+const RX_ANTD: (u8, u8) = (0x0e, 0x00);
+const SYS_STATE: (u8, u8) = (0x0f, 0x30);
+
+const OFF: u8 = 0x00;
+
+/// What the simulated chip does when it is told to send or receive.
+#[derive(Clone)]
+enum Air {
+    /// Nothing happens.
+    Silence,
+    /// These events happen.
+    Events(u32),
+    /// This payload comes in.
+    Frame(Vec<u8>),
+}
+
+struct Chip {
+    memory: HashMap<(u8, u8), Vec<u8>>,
+    otp: HashMap<u16, u32>,
+    commands: Vec<u8>,
+    asleep: bool,
+    pll_locks: bool,
+    calibrates: bool,
+    air: Air,
+}
+
+impl Chip {
+    fn new() -> Self {
+        let mut chip = Chip {
+            memory: HashMap::new(),
+            otp: HashMap::from([
+                (0x04, 0x1111_1111),
+                (0x05, 0x0222_2222),
+                (0x0a, 0x0015_0000),
+                (0x11, 0x5555_5555),
+                (0x13, 0x9999_9999),
+                (0x1a, 0x4010_4005),
+                (0x1c, 0x4020_4009),
+                (0x1e, 0x0000_002a),
+                (0x20, 0x1000_0240),
+            ]),
+            commands: Vec::new(),
+            asleep: false,
+            pll_locks: true,
+            calibrates: true,
+            air: Air::Silence,
+        };
+        chip.reset();
+        chip
+    }
+
+    fn reset(&mut self) {
+        self.memory.clear();
+        self.asleep = false;
+        self.set(DEV_ID, &0xdeca_0302_u32.to_le_bytes());
+        self.set(SYS_ENABLE, &(1u32 << 23).to_le_bytes());
+        self.set(SYS_STATUS, &(1u32 << 23).to_le_bytes());
+        self.set(DTUNE0, &0x101c_u16.to_le_bytes());
+    }
+
+    fn set(&mut self, reg: (u8, u8), data: &[u8]) {
+        let bytes = self
+            .memory
+            .entry((reg.0, 0))
+            .or_insert_with(|| vec![0; 2048]);
+        bytes[reg.1 as usize..][..data.len()].copy_from_slice(data);
+    }
+
+    fn get(&self, reg: (u8, u8), len: usize) -> Vec<u8> {
+        match self.memory.get(&(reg.0, 0)) {
+            Some(bytes) => bytes[reg.1 as usize..][..len].to_vec(),
+            None => vec![0; len],
+        }
+    }
+
+    fn u16(&self, reg: (u8, u8)) -> u16 {
+        u16::from_le_bytes(self.get(reg, 2).try_into().unwrap())
+    }
+
+    fn u32(&self, reg: (u8, u8)) -> u32 {
+        u32::from_le_bytes(self.get(reg, 4).try_into().unwrap())
+    }
+
+    fn raise(&mut self, events: u32) {
+        let events = self.u32(SYS_STATUS) | events;
+        self.set(SYS_STATUS, &events.to_le_bytes());
+    }
+
+    fn interrupt(&self) -> bool {
+        !self.asleep && self.u32(SYS_STATUS) & self.u32(SYS_ENABLE) != 0
+    }
+
+    fn write(&mut self, reg: (u8, u8), data: &[u8]) {
+        match reg {
+            SYS_STATUS => {
+                let old = self.get(reg, data.len());
+                let new: Vec<u8> = old.iter().zip(data).map(|(o, d)| o & !d).collect();
+                self.set(reg, &new);
+            }
+            // OTP_CFG
+            (0x0b, 0x08) => {
+                if data[0] & 2 != 0 {
+                    let word = self.otp.get(&self.u16((0x0b, 0x04))).copied().unwrap_or(0);
+                    self.set((0x0b, 0x10), &word.to_le_bytes());
+                }
+            }
+            // SEQ_CTRL
+            (0x11, 0x08) if data[1] & 1 != 0 && self.pll_locks => self.raise(1 << 1),
+            // RX_CAL
+            (0x04, 0x0c) if data[0] & 0x10 != 0 && self.calibrates => self.set((0x04, 0x20), &[1]),
+            AON_CTRL if data[0] == 2 => self.asleep = true,
+            _ => self.set(reg, data),
+        }
+    }
+
+    fn command(&mut self, command: u8) {
+        self.commands.push(command);
+        if command == OFF {
+            return;
+        }
+        match self.air.clone() {
+            Air::Silence => {}
+            Air::Events(events) => self.raise(events),
+            Air::Frame(payload) => {
+                self.set((0x12, 0), &payload);
+                self.set((0x00, 0x4c), &(payload.len() as u32 + 2).to_le_bytes());
+                self.raise(1 << 14 | 1 << 13 | 1 << 10);
+            }
+        }
+    }
+}
+
+const DEV_ID: (u8, u8) = (0x00, 0x00);
+
+#[derive(Clone)]
+struct Shared(Rc<RefCell<Chip>>);
+
+impl spi::ErrorType for Shared {
+    type Error = Infallible;
+}
+
+impl SpiDevice for Shared {
+    async fn transaction(&mut self, ops: &mut [Operation<'_, u8>]) -> Result<(), Infallible> {
+        let mut chip = self.0.borrow_mut();
+        match ops {
+            [Operation::DelayNs(ns)] => {
+                assert!(*ns >= 500_000);
+                if chip.asleep {
+                    chip.reset();
+                }
+                return Ok(());
+            }
+            _ => assert!(!chip.asleep, "SPI traffic while asleep"),
+        }
+        match ops {
+            [Operation::Write([command])] => {
+                assert_eq!(*command & 0xc1, 0x81);
+                chip.command(command >> 1 & 0x1f);
+            }
+            [Operation::Write(bytes)] => {
+                let (header, data) = bytes.split_at(2);
+                assert_eq!(header[0] & 0xc0, 0xc0);
+                chip.write(register(header), data);
+            }
+            [Operation::TransferInPlace(bytes)] => {
+                let (header, data) = bytes.split_at_mut(2);
+                assert_eq!(header[0] & 0xc0, 0x40);
+                data.copy_from_slice(&chip.get(register(header), data.len()));
+            }
+            [Operation::Write(header), Operation::Write(data)] => {
+                assert_eq!(header[0] & 0xc0, 0xc0);
+                chip.write(register(header), data);
+            }
+            [Operation::Write(header), Operation::Read(data)] => {
+                assert_eq!(header[0] & 0xc0, 0x40);
+                data.copy_from_slice(&chip.get(register(header), data.len()));
+            }
+            _ => panic!("unexpected transaction"),
+        }
+        Ok(())
+    }
+}
+
+/// Decodes a full address header, as in the manual's figure 3.
+fn register(header: &[u8]) -> (u8, u8) {
+    assert_eq!(header.len(), 2);
+    assert_eq!(header[1] & 3, 0);
+    let file = header[0] >> 1 & 0x1f;
+    let offset = (header[0] & 1) << 6 | header[1] >> 2;
+    (file, offset)
+}
+
+impl digital::ErrorType for Shared {
+    type Error = Infallible;
+}
+
+impl Wait for Shared {
+    async fn wait_for_high(&mut self) -> Result<(), Infallible> {
+        if !self.0.borrow().interrupt() {
+            pending::<()>().await;
+        }
+        Ok(())
+    }
+    async fn wait_for_low(&mut self) -> Result<(), Infallible> {
+        unimplemented!()
+    }
+    async fn wait_for_rising_edge(&mut self) -> Result<(), Infallible> {
+        unimplemented!()
+    }
+    async fn wait_for_falling_edge(&mut self) -> Result<(), Infallible> {
+        unimplemented!()
+    }
+    async fn wait_for_any_edge(&mut self) -> Result<(), Infallible> {
+        unimplemented!()
+    }
+}
+
+/// Time is up at once, but only if nothing else happened first.
+struct NoDelay;
+
+impl DelayNs for NoDelay {
+    async fn delay_ns(&mut self, _ns: u32) {}
+}
+
+type Radio = Dw3110<Shared, Shared, NoDelay>;
+
+fn radio(chip: Chip) -> (Shared, Radio) {
+    let chip = Shared(Rc::new(RefCell::new(chip)));
+    let radio = Dw3110::new(chip.clone(), chip.clone(), NoDelay);
+    (chip, radio)
+}
+
+/// A radio that is ready to use.
+fn ready_radio(config: Config) -> (Shared, Radio) {
+    let (chip, mut radio) = radio(Chip::new());
+    block_on(radio.init(config)).unwrap();
+    (chip, radio)
+}
+
+impl Shared {
+    fn air(&self, air: Air) {
+        self.0.borrow_mut().air = air;
+    }
+
+    fn take_commands(&self) -> Vec<u8> {
+        std::mem::take(&mut self.0.borrow_mut().commands)
+    }
+}
+
+/// Polls a future once and drops it.
+fn poll_and_drop(future: impl Future) {
+    let result = block_on(embassy_futures::select::select(future, ready(())));
+    assert!(matches!(
+        result,
+        embassy_futures::select::Either::Second(())
+    ));
+}
+
+#[test]
+fn init_uses_the_factory_calibration() {
+    let (chip, _) = ready_radio(Config::default());
+    let chip = chip.0.borrow();
+    assert_eq!(chip.u32(TX_POWER), 0x9999_9999);
+    assert_eq!(chip.u16(TX_ANTD), 0x4009);
+    assert_eq!(chip.u16(RX_ANTD), 0x4020);
+    assert!(!chip.interrupt());
+
+    let (chip, _) = ready_radio(Config {
+        channel: Channel::Ch5,
+        ..Config::default()
+    });
+    let chip = chip.0.borrow();
+    assert_eq!(chip.u32(TX_POWER), 0x5555_5555);
+    assert_eq!(chip.u16(TX_ANTD), 0x4005);
+    assert_eq!(chip.u16(RX_ANTD), 0x4010);
+}
+
+#[test]
+fn init_copes_with_a_blank_otp() {
+    let mut chip = Chip::new();
+    chip.otp.clear();
+    let (chip, mut radio) = radio(chip);
+    block_on(radio.init(Config::default())).unwrap();
+    let chip = chip.0.borrow();
+    assert_eq!(chip.u32(TX_POWER), 0, "left at its reset value");
+    assert_eq!(chip.u16(TX_ANTD), 16390);
+    assert_eq!(chip.u16(RX_ANTD), 16390);
+}
+
+#[test]
+fn init_prefers_your_calibration() {
+    let (chip, _) = ready_radio(Config {
+        tx_power: TxPower::Register(0x1234_5678),
+        antenna_delay: AntennaDelay::Ticks { tx: 7, rx: 8 },
+        ..Config::default()
+    });
+    let chip = chip.0.borrow();
+    assert_eq!(chip.u32(TX_POWER), 0x1234_5678);
+    assert_eq!((chip.u16(TX_ANTD), chip.u16(RX_ANTD)), (7, 8));
+}
+
+#[test]
+fn init_writes_the_radio_settings() {
+    let (chip, _) = ready_radio(Config::default());
+    {
+        let chip = chip.0.borrow();
+        // Code 9 both ways, 4z SFD, channel 9.
+        assert_eq!(chip.u16(CHAN_CTRL), 9 << 8 | 9 << 3 | 3 << 1 | 1);
+        assert_eq!(chip.u16(DTUNE0), 0x100c);
+        assert_eq!(chip.u16(RX_SFD_TOC), 65);
+        assert_eq!(chip.u32(SYS_CFG), 0x88);
+    }
+    let (chip, _) = ready_radio(Config {
+        preamble_length: PreambleLength::Symbols1024,
+        data_rate: DataRate::Kbps850,
+        extended_frames: true,
+        ..Config::default()
+    });
+    let chip = chip.0.borrow();
+    assert_eq!(chip.u16(DTUNE0), 0x100c | 2);
+    assert_eq!(chip.u16(RX_SFD_TOC), 1024 + 1 + 8 - 32);
+    assert_eq!(chip.u32(SYS_CFG), 0x98);
+}
+
+#[test]
+fn init_reports_what_is_wrong() {
+    let mut chip = Chip::new();
+    chip.set(SYS_STATUS, &[0; 4]);
+    let result = block_on(radio(chip).1.init(Config::default()));
+    assert_eq!(result, Err(Error::NotReady));
+
+    let mut chip = Chip::new();
+    chip.set(DEV_ID, &[0xff; 4]);
+    let result = block_on(radio(chip).1.init(Config::default()));
+    assert_eq!(result, Err(Error::WrongDevice(0xffff_ffff)));
+
+    let mut chip = Chip::new();
+    chip.pll_locks = false;
+    let result = block_on(radio(chip).1.init(Config::default()));
+    assert_eq!(result, Err(Error::PllUnlocked));
+
+    let mut chip = Chip::new();
+    chip.calibrates = false;
+    let result = block_on(radio(chip).1.init(Config::default()));
+    assert_eq!(result, Err(Error::CalibrationFailed));
+}
+
+#[test]
+fn nothing_works_before_init() {
+    let (_, mut radio) = radio(Chip::new());
+    let result = block_on(radio.transmit(b"x", Start::Now));
+    assert_eq!(result, Err(Error::NotRunning));
+    assert_eq!(block_on(radio.now()), Err(Error::NotRunning));
+    assert_eq!(block_on(radio.sleep()), Err(Error::NotRunning));
+    assert_eq!(block_on(radio.wake()), Err(Error::NotRunning));
+}
+
+#[test]
+fn transmit_sends_the_payload_and_returns_the_time() {
+    let (chip, mut radio) = ready_radio(Config::default());
+    chip.air(Air::Events(1 << 7));
+    chip.0.borrow_mut().set(TX_TIME, &[1, 2, 3, 4, 5]);
+    let sent_at = block_on(radio.transmit(b"hello", Start::Now)).unwrap();
+    assert_eq!(sent_at, Instant::from_ticks(0x05_0403_0201));
+    assert_eq!(chip.take_commands(), [0x01]);
+
+    let chip = chip.0.borrow();
+    assert_eq!(chip.get((0x14, 0), 5), b"hello");
+    // 7 bytes with the checksum, 6.8 Mb/s, 64 symbols.
+    assert_eq!(chip.u32(TX_FCTRL), 7 | 1 << 10 | 1 << 12);
+    assert!(!chip.interrupt());
+}
+
+#[test]
+fn transmit_checks_the_length() {
+    let (chip, mut radio) = ready_radio(Config::default());
+    chip.air(Air::Events(1 << 7));
+    assert!(block_on(radio.transmit(&[0; 125], Start::Now)).is_ok());
+    assert!(block_on(radio.transmit(&[], Start::Now)).is_ok());
+    let result = block_on(radio.transmit(&[0; 126], Start::Now));
+    assert_eq!(result, Err(Error::PayloadTooLong));
+
+    let (chip, mut radio) = ready_radio(Config {
+        extended_frames: true,
+        ..Config::default()
+    });
+    chip.air(Air::Events(1 << 7));
+    assert!(block_on(radio.transmit(&[0; 1021], Start::Now)).is_ok());
+    let result = block_on(radio.transmit(&[0; 1022], Start::Now));
+    assert_eq!(result, Err(Error::PayloadTooLong));
+}
+
+#[test]
+fn transmit_gives_up_on_a_dead_chip() {
+    let (chip, mut radio) = ready_radio(Config::default());
+    let result = block_on(radio.transmit(b"x", Start::Now));
+    assert_eq!(result, Err(Error::NoResponse));
+    // The next call cleans up first.
+    chip.take_commands();
+    chip.air(Air::Events(1 << 7));
+    block_on(radio.transmit(b"x", Start::Now)).unwrap();
+    assert_eq!(chip.take_commands(), [OFF, 0x01]);
+}
+
+#[test]
+fn delayed_transmit_accounts_for_the_antenna_delay() {
+    let (chip, mut radio) = ready_radio(Config::default());
+    chip.air(Air::Events(1 << 7));
+    let wanted = Instant::from_ticks(0x12_3456_789a);
+    let real = radio.send_time(wanted);
+    assert!(wanted.since(real) < Ticks::new(512));
+    assert_eq!(radio.send_time(real), real);
+
+    block_on(radio.transmit(b"x", Start::At(wanted))).unwrap();
+    assert_eq!(chip.take_commands(), [0x03]);
+    let start = u64::from(chip.0.borrow().u32(DX_TIME)) << 8;
+    assert_eq!(start % 512, 0);
+    assert_eq!(Instant::from_ticks(start) + Ticks::new(0x4009), real);
+}
+
+#[test]
+fn send_time_wraps_around() {
+    let (_, radio) = ready_radio(Config::default());
+    let wanted = Instant::from_ticks(5);
+    assert!(wanted.since(radio.send_time(wanted)) < Ticks::new(512));
+}
+
+#[test]
+fn a_late_start_is_an_error() {
+    let (chip, mut radio) = ready_radio(Config::default());
+    let start = Start::At(Instant::from_ticks(0));
+    chip.air(Air::Events(1 << 27));
+    let result = block_on(radio.transmit(b"x", start));
+    assert_eq!(result, Err(Error::StartPassed));
+    assert_eq!(chip.take_commands(), [0x03, OFF]);
+    let mut buffer = [0; 8];
+    let result = block_on(radio.receive(&mut buffer, start, None));
+    assert_eq!(result, Err(Error::StartPassed));
+    assert_eq!(chip.take_commands(), [0x04, OFF]);
+
+    // The erratum: no warning, but the transmitter hangs.
+    chip.air(Air::Silence);
+    chip.0.borrow_mut().set(SYS_STATE, &[0, 0, 0x0d, 0]);
+    let result = block_on(radio.transmit(b"x", start));
+    assert_eq!(result, Err(Error::StartPassed));
+    assert_eq!(chip.take_commands(), [0x03, OFF]);
+}
+
+#[test]
+fn receive_returns_the_frame() {
+    let (chip, mut radio) = ready_radio(Config::default());
+    chip.air(Air::Frame(b"hello".to_vec()));
+    chip.0
+        .borrow_mut()
+        .set((0x0c, 0x00), &[5, 4, 3, 2, 1, 0xff, 0xff, 0xe0]);
+    // -1, in 13 bits, with rubbish above them.
+    chip.0.borrow_mut().set((0x0c, 0x20), &[0xff, 0xbf]);
+    let mut buffer = [0; 8];
+    let frame = block_on(radio.receive(&mut buffer, Start::Now, None)).unwrap();
+    assert_eq!(frame.payload, b"hello");
+    assert_eq!(frame.received_at, Instant::from_ticks(0x01_0203_0405));
+    assert_eq!(frame.clock_offset.raw(), -1);
+    assert_eq!(chip.take_commands(), [0x02]);
+    assert!(!chip.0.borrow().interrupt());
+}
+
+#[test]
+fn receive_rejects_a_time_that_the_chip_does_not_trust() {
+    let (chip, mut radio) = ready_radio(Config::default());
+    chip.air(Air::Frame(b"hello".to_vec()));
+    let mut buffer = [0; 8];
+    for flag in 0..5 {
+        chip.0.borrow_mut().set((0x0c, 0x07), &[1 << flag]);
+        let result = block_on(radio.receive(&mut buffer, Start::Now, None));
+        assert_eq!(result, Err(Error::BadFrame(BadFrame::Timestamp)));
+    }
+    chip.0.borrow_mut().set((0x0c, 0x07), &[0]);
+    assert!(block_on(radio.receive(&mut buffer, Start::Now, None)).is_ok());
+}
+
+#[test]
+fn receive_checks_the_buffer() {
+    let (chip, mut radio) = ready_radio(Config::default());
+    chip.air(Air::Frame(b"hello".to_vec()));
+    let mut buffer = [0; 4];
+    let result = block_on(radio.receive(&mut buffer, Start::Now, None));
+    assert_eq!(result, Err(Error::BufferTooSmall(5)));
+    assert!(block_on(radio.receive(&mut [0; 5], Start::Now, None)).is_ok());
+}
+
+#[test]
+fn a_bad_frame_does_not_affect_the_next_one() {
+    let (chip, mut radio) = ready_radio(Config::default());
+    for (events, error) in [
+        (1 << 26, Error::BadFrame(BadFrame::NoStart)),
+        (1 << 12, Error::BadFrame(BadFrame::Header)),
+        (1 << 16, Error::BadFrame(BadFrame::Payload)),
+        (1 << 15 | 1 << 13, Error::BadFrame(BadFrame::Checksum)),
+        (1 << 14 | 1 << 13, Error::BadFrame(BadFrame::Timestamp)),
+        (1 << 17, Error::Timeout),
+    ] {
+        chip.air(Air::Events(events));
+        let mut buffer = [0; 8];
+        let result = block_on(radio.receive(&mut buffer, Start::Now, None));
+        assert_eq!(result, Err(error));
+
+        chip.air(Air::Frame(b"good".to_vec()));
+        let mut buffer = [0; 8];
+        let frame = block_on(radio.receive(&mut buffer, Start::Now, None)).unwrap();
+        assert_eq!(frame.payload, b"good");
+    }
+}
+
+#[test]
+fn receive_sets_the_timeout() {
+    let (chip, mut radio) = ready_radio(Config::default());
+    chip.air(Air::Events(1 << 17));
+    let mut receive = |timeout| {
+        let mut buffer = [0; 8];
+        let result = block_on(radio.receive(&mut buffer, Start::Now, timeout));
+        let chip = chip.0.borrow();
+        let units = chip.u32(RX_FWTO) & 0xff_ffff;
+        (result.unwrap_err(), units, chip.u32(SYS_CFG) & 1 << 9 != 0)
+    };
+    // 1 ms is 975 units of 512 / 499.2 µs.
+    let result = receive(Some(Duration::from_millis(1)));
+    assert_eq!(result, (Error::Timeout, 975, true));
+    let result = receive(Some(Duration::ZERO));
+    assert_eq!(result, (Error::Timeout, 1, true));
+    let result = receive(Some(Duration::from_millis(1075)));
+    assert_eq!(result, (Error::Timeout, 1_048_125, true));
+    assert_eq!(
+        receive(Some(Duration::from_millis(1076))).0,
+        Error::TimeoutTooLong
+    );
+    assert_eq!(receive(Some(Duration::MAX)).0, Error::TimeoutTooLong);
+    assert!(!receive(None).2, "the timeout stays off without one");
+}
+
+#[test]
+fn receive_until_stops() {
+    let (chip, mut radio) = ready_radio(Config::default());
+    let mut buffer = [0; 8];
+    let result = block_on(radio.receive_until(&mut buffer, Start::Now, ready(())));
+    assert_eq!(result, Ok(None));
+    assert_eq!(chip.take_commands(), [0x02, OFF]);
+
+    // A frame that is already there wins.
+    chip.air(Air::Frame(b"hi".to_vec()));
+    let mut buffer = [0; 8];
+    let result = block_on(radio.receive_until(&mut buffer, Start::Now, ready(())))
+        .is_ok_and(|f| f.is_some());
+    assert!(result);
+}
+
+#[test]
+fn a_dropped_receive_does_not_affect_the_next_call() {
+    let (chip, mut radio) = ready_radio(Config::default());
+    poll_and_drop(radio.receive(&mut [0; 8], Start::Now, None));
+    chip.take_commands();
+    chip.air(Air::Events(1 << 7));
+    block_on(radio.transmit(b"x", Start::Now)).unwrap();
+    assert_eq!(chip.take_commands(), [OFF, 0x01]);
+}
+
+#[test]
+fn transmit_then_receive_returns_both() {
+    let (chip, mut radio) = ready_radio(Config::default());
+    chip.air(Air::Frame(b"pong".to_vec()));
+    chip.0.borrow_mut().set(TX_TIME, &[9, 0, 0, 0, 0]);
+    let mut buffer = [0; 8];
+    let timeout = Some(Duration::from_millis(1));
+    let (sent_at, frame) =
+        block_on(radio.transmit_then_receive(b"ping", Start::Now, &mut buffer, timeout)).unwrap();
+    assert_eq!(sent_at, Instant::from_ticks(9));
+    assert_eq!(frame.payload, b"pong");
+    assert_eq!(chip.take_commands(), [0x0c]);
+    let at = Start::At(Instant::from_ticks(0));
+    block_on(radio.transmit_then_receive(b"ping", at, &mut buffer, timeout)).unwrap();
+    assert_eq!(chip.take_commands(), [0x0d]);
+}
+
+#[test]
+fn sleep_and_wake() {
+    let (chip, mut radio) = ready_radio(Config::default());
+    block_on(radio.wake()).unwrap();
+    block_on(radio.sleep()).unwrap();
+    assert!(chip.0.borrow().asleep);
+    // This must not touch the bus: that could wake the chip.
+    let result = block_on(radio.transmit(b"x", Start::Now));
+    assert_eq!(result, Err(Error::NotRunning));
+
+    block_on(radio.wake()).unwrap();
+    assert_eq!(chip.0.borrow().u16(TX_ANTD), 0x4009, "set up again");
+    chip.air(Air::Events(1 << 7));
+    block_on(radio.transmit(b"x", Start::Now)).unwrap();
+}
+
+#[test]
+fn now_reads_the_top_of_the_clock() {
+    let (chip, mut radio) = ready_radio(Config::default());
+    chip.0.borrow_mut().set(SYS_TIME, &[2, 0, 0, 1]);
+    let now = block_on(radio.now()).unwrap();
+    assert_eq!(now, Instant::from_ticks(0x01_0000_0200));
+}

@@ -1,0 +1,746 @@
+#![doc = include_str!("../README.md")]
+#![no_std]
+#![warn(missing_docs)]
+
+mod config;
+mod error;
+pub mod ranging;
+mod regs;
+mod time;
+
+use core::future::{Future, pending};
+use core::time::Duration;
+
+use embassy_futures::select::{Either3, select3};
+use embedded_hal::spi::Operation;
+use embedded_hal_async::delay::DelayNs;
+use embedded_hal_async::digital::Wait;
+use embedded_hal_async::spi::SpiDevice;
+
+pub use config::{
+    AntennaDelay, Channel, Config, DataRate, PreambleCode, PreambleLength, Sfd, TxPower,
+};
+pub use error::{BadFrame, Error};
+use regs::{Command, Reg, otp, otp_cfg, status, sys_cfg};
+pub use time::{Instant, Ticks};
+
+/// Length of a register address on the bus.
+const HEADER: usize = 2;
+/// How long the chip gets to start after a reset or a wake-up.
+const START_UP_MS: u32 = 20;
+/// How long chip select is held low to wake the chip.
+const WAKE_UP_NS: u32 = 500_000;
+/// More than the longest frame takes to send, which is about 20 ms.
+const FRAME_MS: u32 = 100;
+/// More than the furthest start time, which is about 8.6 s away.
+const LONGEST_WAIT_MS: u32 = 10_000;
+/// Qorvo's default antenna delay (DWM3001C datasheet, section 2.3).
+const DEFAULT_ANTENNA_DELAY: u16 = 16390;
+/// Crystal trim to use if the chip has none stored.
+const DEFAULT_XTAL_TRIM: u8 = 0x2e;
+/// DGC_CFG0, which also shows whether the OTP holds receiver settings.
+const RX_TUNE: u32 = 0x1000_0240;
+
+/// When to start sending or receiving.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum Start {
+    /// Right away.
+    Now,
+    /// At this time, at most 8.6 seconds from now.
+    ///
+    /// For sending, this is when the start of the frame's header leaves the
+    /// antenna. The preamble goes out before it, so leave at least the preamble,
+    /// 30 µs, and the time your code needs. The chip can only start every 8 ns:
+    /// see [`Dw3110::send_time`].
+    ///
+    /// For receiving, this is when the receiver is on.
+    At(Instant),
+}
+
+/// A received frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Frame<'a> {
+    /// The payload, without the checksum.
+    pub payload: &'a [u8],
+    /// When the frame reached the antenna.
+    ///
+    /// Once in a while the chip mistakes noise for the start of the signal, and
+    /// this is tens of nanoseconds early. The chip does not always notice, so
+    /// [filter your distances](crate::ranging).
+    pub received_at: Instant,
+    /// How the sender's clock compares with ours.
+    pub clock_offset: ClockOffset,
+}
+
+/// How much faster the other board's clock runs, in units of 2⁻²⁶.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct ClockOffset(i16);
+
+impl ClockOffset {
+    /// Makes a clock offset from units of 2⁻²⁶.
+    pub const fn from_raw(raw: i16) -> Self {
+        Self(raw)
+    }
+
+    /// The offset in units of 2⁻²⁶.
+    pub const fn raw(self) -> i16 {
+        self.0
+    }
+
+    /// The offset in parts per million.
+    pub fn ppm(self) -> f32 {
+        f32::from(self.0) * (1e6 / (1u32 << 26) as f32)
+    }
+
+    /// From the 13-bit signed COE_PPM field.
+    const fn from_register(value: u16) -> Self {
+        Self((value << 3) as i16 >> 3)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum State {
+    Uninitialised,
+    Asleep,
+    /// Awake and doing nothing.
+    Idle,
+    /// Sending or receiving, or a call was dropped while it did.
+    Busy,
+}
+
+/// What ended a wait for the interrupt line.
+enum Waited {
+    Interrupt,
+    Expired,
+    Stopped,
+}
+
+type Result<T, Spi, Irq> = core::result::Result<
+    T,
+    Error<
+        <Spi as embedded_hal::spi::ErrorType>::Error,
+        <Irq as embedded_hal::digital::ErrorType>::Error,
+    >,
+>;
+
+/// The DW3110.
+///
+/// See the [crate documentation](crate) for an example, and for what happens
+/// when you drop a call before it finishes.
+pub struct Dw3110<Spi, Irq, Delay> {
+    spi: Spi,
+    irq: Irq,
+    delay: Delay,
+    config: Config,
+    tx_antenna_delay: Ticks,
+    state: State,
+}
+
+impl<Spi, Irq, Delay> Dw3110<Spi, Irq, Delay>
+where
+    Spi: SpiDevice,
+    Irq: Wait,
+    Delay: DelayNs,
+{
+    /// Makes a driver. Call [`init`](Self::init) before anything else.
+    ///
+    /// `irq` is the chip's interrupt line, which is active high.
+    pub fn new(spi: Spi, irq: Irq, delay: Delay) -> Self {
+        Self {
+            spi,
+            irq,
+            delay,
+            config: Config::default(),
+            tx_antenna_delay: Ticks::new(0),
+            state: State::Uninitialised,
+        }
+    }
+
+    /// Sets up the chip.
+    ///
+    /// Reset the chip through its reset line right before this. That is also how
+    /// you change the settings later, or recover from an error.
+    pub async fn init(&mut self, config: Config) -> Result<(), Spi, Irq> {
+        self.state = State::Uninitialised;
+        self.config = config;
+        self.start_up().await
+    }
+
+    /// Sends a frame, and returns when it left the antenna.
+    pub async fn transmit(&mut self, payload: &[u8], start: Start) -> Result<Instant, Spi, Irq> {
+        self.prepare_transmit(payload).await?;
+        self.write_u32(regs::SYS_ENABLE, status::TX_DONE).await?;
+        self.start(start, Command::Tx, Command::DelayedTx).await?;
+
+        match self.wait(Some(limit_ms(start)), pending()).await? {
+            Waited::Interrupt => {}
+            _ => return Err(Error::NoResponse),
+        }
+        let sent_at = self.read_instant(regs::TX_TIME).await?;
+        self.finish().await?;
+        Ok(sent_at)
+    }
+
+    /// Receives a frame into `buffer`.
+    ///
+    /// Without a `timeout` this waits for as long as it takes. The timeout counts
+    /// from `start`, covers the whole frame, and can be up to 1.07 seconds.
+    ///
+    /// A damaged frame ends the call with [`Error::BadFrame`]. In a loop that is
+    /// normal: call this again.
+    pub async fn receive<'a>(
+        &mut self,
+        buffer: &'a mut [u8],
+        start: Start,
+        timeout: Option<Duration>,
+    ) -> Result<Frame<'a>, Spi, Irq> {
+        self.start_receive(start, timeout).await?;
+        self.finish_receive(buffer, rx_limit_ms(start, timeout), pending())
+            .await?
+            .ok_or(Error::NoResponse)
+    }
+
+    /// Like [`receive`](Self::receive) without a timeout, but gives up and
+    /// returns `None` when `stop` finishes.
+    ///
+    /// This is the safe way to stop receiving when something else needs
+    /// attention: see [the crate documentation](crate#dropping-a-call).
+    pub async fn receive_until<'a>(
+        &mut self,
+        buffer: &'a mut [u8],
+        start: Start,
+        stop: impl Future<Output = ()>,
+    ) -> Result<Option<Frame<'a>>, Spi, Irq> {
+        self.start_receive(start, None).await?;
+        self.finish_receive(buffer, None, stop).await
+    }
+
+    /// Sends a frame, then receives the answer into `buffer`. The chip switches
+    /// over by itself, so this catches answers that come right away.
+    ///
+    /// Returns when the frame left the antenna, and the answer. The `timeout`
+    /// counts from the end of the sent frame.
+    pub async fn transmit_then_receive<'a>(
+        &mut self,
+        payload: &[u8],
+        start: Start,
+        buffer: &'a mut [u8],
+        timeout: Option<Duration>,
+    ) -> Result<(Instant, Frame<'a>), Spi, Irq> {
+        let units = timeout_units(timeout).ok_or(Error::TimeoutTooLong)?;
+        self.prepare_transmit(payload).await?;
+        self.set_rx_timeout(units).await?;
+        self.write_u32(regs::SYS_ENABLE, status::RX_ENDED).await?;
+        self.start(start, Command::TxThenRx, Command::DelayedTxThenRx)
+            .await?;
+
+        let answer = self
+            .finish_receive(buffer, rx_limit_ms(start, timeout), pending())
+            .await?
+            .ok_or(Error::NoResponse)?;
+        let sent_at = self.read_instant(regs::TX_TIME).await?;
+        Ok((sent_at, answer))
+    }
+
+    /// The time on the chip's clock, to about 8 ns.
+    pub async fn now(&mut self) -> Result<Instant, Spi, Irq> {
+        self.idle().await?;
+        // Reading latches the time, and any write releases it. Writing zeros to
+        // SYS_STATUS changes nothing else.
+        self.write(regs::SYS_STATUS, &[0]).await?;
+        let time = self.read_u32(regs::SYS_TIME).await?;
+        Ok(Instant::from_ticks(u64::from(time) << 8))
+    }
+
+    /// When a frame really leaves the antenna if you send it with
+    /// [`Start::At`]`(wanted)`. That is up to 8 ns earlier than `wanted`.
+    ///
+    /// Use it to put the time a frame is sent inside that same frame.
+    pub fn send_time(&self, wanted: Instant) -> Instant {
+        let start = wanted - self.tx_antenna_delay;
+        Instant::from_ticks(u64::from(start.start_time()) << 8) + self.tx_antenna_delay
+    }
+
+    /// Puts the chip in its deepest sleep, until [`wake`](Self::wake) or a reset.
+    pub async fn sleep(&mut self) -> Result<(), Spi, Irq> {
+        self.idle().await?;
+        // Restore nothing on wake-up: `wake` sets everything up again.
+        self.write_u16(regs::AON_DIG_CFG, 0).await?;
+        // Sleep, and wake up on chip select only.
+        self.write(regs::AON_CFG, &[1 << 0 | 1 << 3]).await?;
+        self.state = State::Asleep;
+        self.write(regs::AON_CTRL, &[0]).await?;
+        self.write(regs::AON_CTRL, &[1 << 1]).await
+    }
+
+    /// Wakes the chip and sets it up again. This also recalibrates it, which the
+    /// chip needs after its temperature changes by 20 °C.
+    ///
+    /// Does nothing if the chip is awake. The chip's clock starts again from
+    /// zero, so older [`Instant`]s mean nothing after this.
+    pub async fn wake(&mut self) -> Result<(), Spi, Irq> {
+        match self.state {
+            State::Uninitialised => return Err(Error::NotRunning),
+            State::Idle | State::Busy => return Ok(()),
+            State::Asleep => {}
+        }
+        self.spi
+            .transaction(&mut [Operation::DelayNs(WAKE_UP_NS)])
+            .await
+            .map_err(Error::Spi)?;
+        self.start_up().await
+    }
+
+    /// Takes the chip from just reset to ready.
+    async fn start_up(&mut self) -> Result<(), Spi, Irq> {
+        // The chip raises its interrupt line when it is ready for SPI.
+        match self.wait(Some(START_UP_MS), pending()).await? {
+            Waited::Interrupt => {}
+            _ => return Err(Error::NotReady),
+        }
+        let id = self.read_u32(regs::DEV_ID).await?;
+        // 0xDECA0302, with 1 instead of 0 for the version with two antennas.
+        if id & !0x10 != 0xdeca_0302 {
+            return Err(Error::WrongDevice(id));
+        }
+        // Anything else that raises the line means that the chip was not reset.
+        if self.read_u32(regs::SYS_STATUS).await? & status::SPI_READY == 0 {
+            return Err(Error::NotReady);
+        }
+
+        self.load_calibration().await?;
+        self.configure_radio().await?;
+        self.lock_pll().await?;
+        self.calibrate_receiver().await?;
+
+        self.write(regs::SYS_ENABLE, &[0; 6]).await?;
+        self.finish().await
+    }
+
+    /// Copies the factory calibration from the OTP to the registers.
+    async fn load_calibration(&mut self) -> Result<(), Spi, Irq> {
+        let ldo_low = self.read_otp(otp::LDO_TUNE_LOW).await?;
+        let ldo_high = self.read_otp(otp::LDO_TUNE_HIGH).await?;
+        let bias = (self.read_otp(otp::BIAS_TUNE).await? >> 16) as u16 & 0x1f;
+        let xtal = self.read_otp(otp::XTAL_TRIM).await? as u8 & 0x3f;
+        let pll = self.read_otp(otp::PLL_LOCK_CODE).await?;
+        let rx_tune = self.read_otp(otp::RX_TUNE).await?;
+        let channel = self.config.channel;
+
+        let tx_power = match self.config.tx_power {
+            TxPower::Register(value) => Some(value),
+            TxPower::Factory => programmed(self.read_otp(channel.tx_power_address()).await?),
+        };
+        let (tx_delay, rx_delay) = match self.config.antenna_delay {
+            AntennaDelay::Ticks { tx, rx } => (tx, rx),
+            AntennaDelay::Factory => {
+                programmed(self.read_otp(channel.antenna_delay_address()).await?)
+                    .map_or((DEFAULT_ANTENNA_DELAY, DEFAULT_ANTENNA_DELAY), |delays| {
+                        (delays as u16, (delays >> 16) as u16)
+                    })
+            }
+        };
+
+        if ldo_low != 0 && ldo_high != 0 && bias != 0 {
+            self.write_u16(regs::OTP_CFG, otp_cfg::LOAD_LDO | otp_cfg::LOAD_BIAS)
+                .await?;
+            let reserved = self.read_u16(regs::BIAS_CTRL).await? & !0x1f;
+            self.write_u16(regs::BIAS_CTRL, reserved | bias).await?;
+        }
+        let xtal = if xtal == 0 { DEFAULT_XTAL_TRIM } else { xtal };
+        self.write(regs::XTAL, &[xtal]).await?;
+        if pll != 0 {
+            self.write_u32(regs::PLL_CC, pll).await?;
+        }
+
+        if rx_tune == RX_TUNE {
+            let channel_9 = match channel {
+                Channel::Ch5 => 0,
+                Channel::Ch9 => otp_cfg::CHANNEL_9,
+            };
+            self.write_u16(regs::OTP_CFG, otp_cfg::LOAD_RX_TUNING | channel_9)
+                .await?;
+        } else {
+            self.write_u32(regs::DGC_CFG0, RX_TUNE).await?;
+            self.write_u32(regs::DGC_CFG1, 0x1b6d_a489).await?;
+            let Reg(file, offset) = regs::DGC_LUT;
+            for (i, value) in (0u8..).zip(channel.gain_table()) {
+                self.write_u32(Reg(file, offset + 4 * i), value).await?;
+            }
+        }
+
+        if let Some(value) = tx_power {
+            self.write_u32(regs::TX_POWER, value).await?;
+        }
+        self.write_u16(regs::TX_ANTD, tx_delay).await?;
+        self.write_u16(regs::RX_ANTD, rx_delay).await?;
+        self.tx_antenna_delay = Ticks::new(u64::from(tx_delay));
+        Ok(())
+    }
+
+    async fn configure_radio(&mut self) -> Result<(), Spi, Irq> {
+        let config = self.config;
+        self.write_u32(regs::SYS_CFG, config.sys_cfg()).await?;
+        self.write_u16(regs::CHAN_CTRL, config.chan_ctrl()).await?;
+
+        // Receiver settings for this preamble length.
+        let parameters = if config.long_preamble() {
+            otp_cfg::LOAD_RX_PARAMETERS
+        } else {
+            otp_cfg::LOAD_RX_PARAMETERS | otp_cfg::SHORT_PREAMBLE
+        };
+        self.write_u16(regs::OTP_CFG, parameters).await?;
+        // PAC in bits 1:0. The manual asks to clear bit 4.
+        let dtune0 = self.read_u16(regs::DTUNE0).await? & !0b1_0011;
+        self.write_u16(regs::DTUNE0, dtune0 | config.pac_code())
+            .await?;
+        self.write_u16(regs::RX_SFD_TOC, config.sfd_timeout())
+            .await?;
+        self.write_u32(regs::DTUNE3, 0xaf5f_35cc).await?;
+        // How many symbols to receive before looking for the SFD. The manual
+        // calls this register reserved; the values are the ones that Qorvo's and
+        // other drivers use.
+        let hold_off = match config.preamble_length {
+            PreambleLength::Symbols64 => 0x14,
+            _ => 0x20,
+        };
+        self.write(regs::DTUNE4_SFD_HOLD_OFF, &[hold_off]).await?;
+        // Threshold 0x32 in bits 14:9, and the enable bit.
+        let dgc = self.read_u16(regs::DGC_CFG).await? & !(0x3f << 9);
+        self.write_u16(regs::DGC_CFG, dgc | 0x32 << 9 | 1).await?;
+
+        self.write(regs::RF_TX_CTRL_1, &[0x0e]).await?;
+        self.write_u32(regs::RF_TX_CTRL_2, config.channel.rf_tx_ctrl_2())
+            .await?;
+        self.write_u16(regs::PLL_CFG, config.channel.pll_cfg())
+            .await?;
+        self.write(regs::LDO_RLOAD, &[0x14]).await
+    }
+
+    /// Starts the PLL, which takes the chip from IDLE_RC to IDLE_PLL.
+    async fn lock_pll(&mut self) -> Result<(), Spi, Irq> {
+        self.write_u32(regs::SYS_STATUS, status::PLL_LOCKED).await?;
+        // Automatic clocks. This is the low half of the reset value.
+        self.write_u16(regs::CLK_CTRL, 0x0200).await?;
+        // Calibrate (bit 8), with the lock delay that the manual recommends.
+        self.write_u16(regs::PLL_CAL, 1 << 8 | 0x81).await?;
+        let sequence = self.read_u32(regs::SEQ_CTRL).await?;
+        self.write_u32(regs::SEQ_CTRL, sequence | 1 << 8).await?;
+
+        for _ in 0..20 {
+            self.delay.delay_us(50).await;
+            if self.read_u32(regs::SYS_STATUS).await? & status::PLL_LOCKED != 0 {
+                return Ok(());
+            }
+        }
+        Err(Error::PllUnlocked)
+    }
+
+    /// Calibrates the receiver (section 8.2.5.2). It needs three regulators that
+    /// are otherwise off while the chip is idle.
+    async fn calibrate_receiver(&mut self) -> Result<(), Spi, Irq> {
+        const REGULATORS: u16 = 0x0105;
+        const DELAY: u32 = 2 << 16;
+        const FAILED: u32 = 0x1fff_ffff;
+
+        let ldo_ctrl = self.read_u16(regs::LDO_CTRL).await?;
+        self.write_u16(regs::LDO_CTRL, ldo_ctrl | REGULATORS)
+            .await?;
+        self.delay.delay_us(20).await;
+
+        // Calibration mode in bits 1:0, start in bit 4.
+        self.write_u32(regs::RX_CAL, DELAY | 1).await?;
+        self.write_u32(regs::RX_CAL, DELAY | 1 | 1 << 4).await?;
+        let mut done = false;
+        for _ in 0..20 {
+            self.delay.delay_us(50).await;
+            if self.read::<1>(regs::RX_CAL_STS).await?[0] & 1 != 0 {
+                done = true;
+                break;
+            }
+        }
+        // Back to normal mode. Bit 16 makes the results readable.
+        self.write_u32(regs::RX_CAL, DELAY | 1 << 16).await?;
+        self.write(regs::RX_CAL_STS, &[1]).await?;
+        let i = self.read_u32(regs::RX_CAL_RESI).await?;
+        let q = self.read_u32(regs::RX_CAL_RESQ).await?;
+        self.write_u16(regs::LDO_CTRL, ldo_ctrl).await?;
+
+        if !done || i == FAILED || q == FAILED {
+            return Err(Error::CalibrationFailed);
+        }
+        Ok(())
+    }
+
+    async fn prepare_transmit(&mut self, payload: &[u8]) -> Result<(), Spi, Irq> {
+        if payload.len() > self.config.max_payload() {
+            return Err(Error::PayloadTooLong);
+        }
+        self.idle().await?;
+        self.spi
+            .transaction(&mut [
+                Operation::Write(&regs::TX_BUFFER.header(true)),
+                Operation::Write(payload),
+            ])
+            .await
+            .map_err(Error::Spi)?;
+        // The chip adds the two checksum bytes.
+        let control = self.config.tx_fctrl(payload.len() as u16 + 2);
+        self.write_u32(regs::TX_FCTRL, control).await
+    }
+
+    async fn start_receive(
+        &mut self,
+        start: Start,
+        timeout: Option<Duration>,
+    ) -> Result<(), Spi, Irq> {
+        let units = timeout_units(timeout).ok_or(Error::TimeoutTooLong)?;
+        self.idle().await?;
+        self.set_rx_timeout(units).await?;
+        self.write_u32(regs::SYS_ENABLE, status::RX_ENDED).await?;
+        self.start(start, Command::Rx, Command::DelayedRx).await
+    }
+
+    /// Sets the receive timeout. Zero turns it off.
+    async fn set_rx_timeout(&mut self, units: u32) -> Result<(), Spi, Irq> {
+        let mut config = self.config.sys_cfg();
+        if units != 0 {
+            let [a, b, c, _] = units.to_le_bytes();
+            self.write(regs::RX_FWTO, &[a, b, c]).await?;
+            config |= sys_cfg::RX_TIMEOUT;
+        }
+        self.write_u32(regs::SYS_CFG, config).await
+    }
+
+    /// Issues `now` or `delayed`, whichever `start` needs.
+    async fn start(
+        &mut self,
+        start: Start,
+        now: Command,
+        delayed: Command,
+    ) -> Result<(), Spi, Irq> {
+        let at = match start {
+            Start::Now => {
+                self.state = State::Busy;
+                return self.command(now).await;
+            }
+            Start::At(at) => at,
+        };
+        let at = match now {
+            Command::Rx => at,
+            _ => at - self.tx_antenna_delay,
+        };
+        self.write_u32(regs::DX_TIME, at.start_time()).await?;
+        self.state = State::Busy;
+        self.command(delayed).await?;
+
+        // The chip warns if the time is over. If it is only just over, the chip
+        // hangs instead: it says that it is sending, but no transmitter runs
+        // (section 9.4).
+        let passed = self.read_u32(regs::SYS_STATUS).await? & status::START_PASSED != 0;
+        let stuck = !passed && {
+            let state = self.read_u32(regs::SYS_STATE).await?;
+            state >> 16 & 0xff == 0x0d && state & 0xf == 0
+        };
+        if passed || stuck {
+            self.idle().await?;
+            return Err(Error::StartPassed);
+        }
+        Ok(())
+    }
+
+    /// Waits for a reception to end and reads the frame. `None` means that it was
+    /// stopped.
+    async fn finish_receive<'a>(
+        &mut self,
+        buffer: &'a mut [u8],
+        limit_ms: Option<u32>,
+        stop: impl Future<Output = ()>,
+    ) -> Result<Option<Frame<'a>>, Spi, Irq> {
+        match self.wait(limit_ms, stop).await? {
+            Waited::Interrupt => {}
+            Waited::Expired => return Err(Error::NoResponse),
+            Waited::Stopped => {
+                self.idle().await?;
+                return Ok(None);
+            }
+        }
+
+        let events = self.read_u32(regs::SYS_STATUS).await?;
+        let error = if events & status::RX_GOOD != 0 {
+            (events & status::TIMESTAMP_DONE == 0).then_some(Error::BadFrame(BadFrame::Timestamp))
+        } else if events & status::RX_TIMEOUT != 0 {
+            Some(Error::Timeout)
+        } else if events & status::SFD_TIMEOUT != 0 {
+            Some(Error::BadFrame(BadFrame::NoStart))
+        } else if events & status::PHR_ERROR != 0 {
+            Some(Error::BadFrame(BadFrame::Header))
+        } else if events & status::REED_SOLOMON_ERROR != 0 {
+            Some(Error::BadFrame(BadFrame::Payload))
+        } else {
+            Some(Error::BadFrame(BadFrame::Checksum))
+        };
+        if let Some(error) = error {
+            self.idle().await?;
+            return Err(error);
+        }
+
+        let info = self.read_u32(regs::RX_FINFO).await?;
+        let length = (info as usize & 0x3ff).saturating_sub(2);
+        let Some(payload) = buffer.get_mut(..length) else {
+            self.idle().await?;
+            return Err(Error::BufferTooSmall(length));
+        };
+        self.spi
+            .transaction(&mut [
+                Operation::Write(&regs::RX_BUFFER.header(false)),
+                Operation::Read(payload),
+            ])
+            .await
+            .map_err(Error::Spi)?;
+        let [time @ .., _, _, flags] = self.read::<8>(regs::IP_TS).await?;
+        let received_at = Instant::from_le_bytes(time);
+        let clock_offset = ClockOffset::from_register(self.read_u16(regs::CIA_DIAG_0).await?);
+        self.finish().await?;
+        if flags & regs::IP_TS_UNRELIABLE != 0 {
+            return Err(Error::BadFrame(BadFrame::Timestamp));
+        }
+        Ok(Some(Frame {
+            payload,
+            received_at,
+            clock_offset,
+        }))
+    }
+
+    /// Makes sure that the chip is awake and does nothing.
+    async fn idle(&mut self) -> Result<(), Spi, Irq> {
+        match self.state {
+            State::Uninitialised | State::Asleep => Err(Error::NotRunning),
+            State::Idle => Ok(()),
+            State::Busy => {
+                self.command(Command::Off).await?;
+                self.finish().await
+            }
+        }
+    }
+
+    /// Clears all events, which also lowers the interrupt line.
+    async fn finish(&mut self) -> Result<(), Spi, Irq> {
+        self.write(regs::SYS_STATUS, &status::CLEAR_ALL).await?;
+        self.state = State::Idle;
+        Ok(())
+    }
+
+    /// Waits for the interrupt line, for at most `limit_ms` and until `stop`.
+    async fn wait(
+        &mut self,
+        limit_ms: Option<u32>,
+        stop: impl Future<Output = ()>,
+    ) -> Result<Waited, Spi, Irq> {
+        let delay = &mut self.delay;
+        let expired = async {
+            match limit_ms {
+                Some(limit) => delay.delay_ms(limit).await,
+                None => pending().await,
+            }
+        };
+        match select3(self.irq.wait_for_high(), expired, stop).await {
+            Either3::First(result) => result.map(|()| Waited::Interrupt).map_err(Error::Irq),
+            Either3::Second(()) => Ok(Waited::Expired),
+            Either3::Third(()) => Ok(Waited::Stopped),
+        }
+    }
+
+    async fn read_otp(&mut self, address: u16) -> Result<u32, Spi, Irq> {
+        self.write_u16(regs::OTP_CFG, otp_cfg::MANUAL).await?;
+        self.write_u16(regs::OTP_ADDR, address).await?;
+        self.write_u16(regs::OTP_CFG, otp_cfg::READ).await?;
+        self.read_u32(regs::OTP_RDATA).await
+    }
+
+    async fn command(&mut self, command: Command) -> Result<(), Spi, Irq> {
+        self.spi.write(&command.header()).await.map_err(Error::Spi)
+    }
+
+    /// Writes a register that is not longer than eight bytes. One transfer is a
+    /// lot faster than separate ones for the header and the data.
+    async fn write(&mut self, reg: Reg, data: &[u8]) -> Result<(), Spi, Irq> {
+        let mut bytes = [0; HEADER + 8];
+        let (header, rest) = bytes.split_at_mut(HEADER);
+        header.copy_from_slice(&reg.header(true));
+        rest[..data.len()].copy_from_slice(data);
+        self.spi
+            .write(&bytes[..HEADER + data.len()])
+            .await
+            .map_err(Error::Spi)
+    }
+
+    async fn write_u16(&mut self, reg: Reg, value: u16) -> Result<(), Spi, Irq> {
+        self.write(reg, &value.to_le_bytes()).await
+    }
+
+    async fn write_u32(&mut self, reg: Reg, value: u32) -> Result<(), Spi, Irq> {
+        self.write(reg, &value.to_le_bytes()).await
+    }
+
+    /// Reads a register that is not longer than eight bytes.
+    async fn read<const N: usize>(&mut self, reg: Reg) -> Result<[u8; N], Spi, Irq> {
+        let mut bytes = [0; HEADER + 8];
+        bytes[..HEADER].copy_from_slice(&reg.header(false));
+        self.spi
+            .transfer_in_place(&mut bytes[..HEADER + N])
+            .await
+            .map_err(Error::Spi)?;
+        let mut data = [0; N];
+        data.copy_from_slice(&bytes[HEADER..][..N]);
+        Ok(data)
+    }
+
+    async fn read_u16(&mut self, reg: Reg) -> Result<u16, Spi, Irq> {
+        self.read(reg).await.map(u16::from_le_bytes)
+    }
+
+    async fn read_u32(&mut self, reg: Reg) -> Result<u32, Spi, Irq> {
+        self.read(reg).await.map(u32::from_le_bytes)
+    }
+
+    async fn read_instant(&mut self, reg: Reg) -> Result<Instant, Spi, Irq> {
+        self.read(reg).await.map(Instant::from_le_bytes)
+    }
+}
+
+/// An OTP word, or `None` if nobody wrote it.
+fn programmed(word: u32) -> Option<u32> {
+    (word != 0 && word != u32::MAX).then_some(word)
+}
+
+/// A timeout in the chip's units of 512 / 499.2 µs, rounded up. Zero means none,
+/// and `None` that it does not fit in the chip's 20 bits.
+fn timeout_units(timeout: Option<Duration>) -> Option<u32> {
+    let Some(timeout) = timeout else {
+        return Some(0);
+    };
+    let units = timeout
+        .as_nanos()
+        .checked_mul(4992)?
+        .div_ceil(5120 * 1000)
+        .max(1);
+    u32::try_from(units).ok().filter(|&units| units < 1 << 20)
+}
+
+/// When to give up on a chip that should have sent a frame by now.
+fn limit_ms(start: Start) -> u32 {
+    match start {
+        Start::Now => FRAME_MS,
+        Start::At(_) => LONGEST_WAIT_MS,
+    }
+}
+
+/// When to give up on a chip that should have timed out by now.
+fn rx_limit_ms(start: Start, timeout: Option<Duration>) -> Option<u32> {
+    // The chip refuses timeouts that do not fit here.
+    timeout.map(|timeout| limit_ms(start) + FRAME_MS + timeout.as_millis() as u32)
+}

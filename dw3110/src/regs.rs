@@ -1,0 +1,152 @@
+//! Registers, from the DW3000 User Manual, chapter 8.
+
+/// A place in the register map: register file and byte offset.
+#[derive(Clone, Copy)]
+pub struct Reg(pub u8, pub u8);
+
+impl Reg {
+    /// The two header bytes that start a read or write of this register
+    /// (section 2.3.1.2, "full addressed transaction").
+    pub const fn header(self, write: bool) -> [u8; 2] {
+        let Reg(file, offset) = self;
+        [
+            (write as u8) << 7 | 1 << 6 | file << 1 | offset >> 6,
+            (offset & 0x3f) << 2,
+        ]
+    }
+}
+
+/// Fast commands (chapter 9).
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub enum Command {
+    Off = 0x00,
+    Tx = 0x01,
+    Rx = 0x02,
+    DelayedTx = 0x03,
+    DelayedRx = 0x04,
+    TxThenRx = 0x0c,
+    DelayedTxThenRx = 0x0d,
+}
+
+impl Command {
+    /// The single byte that issues this command.
+    pub const fn header(self) -> [u8; 1] {
+        [0x81 | (self as u8) << 1]
+    }
+}
+
+pub const DEV_ID: Reg = Reg(0x00, 0x00);
+pub const SYS_CFG: Reg = Reg(0x00, 0x10);
+pub const SYS_TIME: Reg = Reg(0x00, 0x1c);
+pub const TX_FCTRL: Reg = Reg(0x00, 0x24);
+pub const DX_TIME: Reg = Reg(0x00, 0x2c);
+pub const RX_FWTO: Reg = Reg(0x00, 0x34);
+pub const SYS_ENABLE: Reg = Reg(0x00, 0x3c);
+pub const SYS_STATUS: Reg = Reg(0x00, 0x44);
+pub const RX_FINFO: Reg = Reg(0x00, 0x4c);
+pub const TX_TIME: Reg = Reg(0x00, 0x74);
+pub const TX_ANTD: Reg = Reg(0x01, 0x04);
+pub const TX_POWER: Reg = Reg(0x01, 0x0c);
+pub const CHAN_CTRL: Reg = Reg(0x01, 0x14);
+pub const DGC_CFG: Reg = Reg(0x03, 0x18);
+pub const DGC_CFG0: Reg = Reg(0x03, 0x1c);
+pub const DGC_CFG1: Reg = Reg(0x03, 0x20);
+/// The first of seven words.
+pub const DGC_LUT: Reg = Reg(0x03, 0x38);
+pub const RX_CAL: Reg = Reg(0x04, 0x0c);
+pub const RX_CAL_RESI: Reg = Reg(0x04, 0x14);
+pub const RX_CAL_RESQ: Reg = Reg(0x04, 0x1c);
+pub const RX_CAL_STS: Reg = Reg(0x04, 0x20);
+pub const DTUNE0: Reg = Reg(0x06, 0x00);
+pub const RX_SFD_TOC: Reg = Reg(0x06, 0x02);
+pub const DTUNE3: Reg = Reg(0x06, 0x0c);
+/// The top byte of DTUNE4.
+pub const DTUNE4_SFD_HOLD_OFF: Reg = Reg(0x06, 0x13);
+pub const RF_TX_CTRL_1: Reg = Reg(0x07, 0x1a);
+pub const RF_TX_CTRL_2: Reg = Reg(0x07, 0x1c);
+pub const LDO_CTRL: Reg = Reg(0x07, 0x48);
+pub const LDO_RLOAD: Reg = Reg(0x07, 0x51);
+pub const PLL_CFG: Reg = Reg(0x09, 0x00);
+pub const PLL_CC: Reg = Reg(0x09, 0x04);
+pub const PLL_CAL: Reg = Reg(0x09, 0x08);
+pub const XTAL: Reg = Reg(0x09, 0x14);
+pub const AON_DIG_CFG: Reg = Reg(0x0a, 0x00);
+pub const AON_CTRL: Reg = Reg(0x0a, 0x04);
+pub const AON_CFG: Reg = Reg(0x0a, 0x14);
+pub const OTP_ADDR: Reg = Reg(0x0b, 0x04);
+pub const OTP_CFG: Reg = Reg(0x0b, 0x08);
+pub const OTP_RDATA: Reg = Reg(0x0b, 0x10);
+/// The time a frame came in, from its preamble: five bytes of time, two of
+/// phase, and one of [`IP_TS_UNRELIABLE`] flags.
+pub const IP_TS: Reg = Reg(0x0c, 0x00);
+/// The reasons not to trust the time in [`IP_TS`].
+pub const IP_TS_UNRELIABLE: u8 = 0x1f;
+pub const CIA_DIAG_0: Reg = Reg(0x0c, 0x20);
+/// The receive antenna delay, in the low half of CIA_CONF.
+pub const RX_ANTD: Reg = Reg(0x0e, 0x00);
+pub const SYS_STATE: Reg = Reg(0x0f, 0x30);
+pub const CLK_CTRL: Reg = Reg(0x11, 0x04);
+pub const SEQ_CTRL: Reg = Reg(0x11, 0x08);
+pub const BIAS_CTRL: Reg = Reg(0x11, 0x1f);
+pub const RX_BUFFER: Reg = Reg(0x12, 0x00);
+pub const TX_BUFFER: Reg = Reg(0x14, 0x00);
+
+/// SYS_CFG bits.
+pub mod sys_cfg {
+    pub const DISABLE_DOUBLE_BUFFER: u32 = 1 << 3;
+    pub const EXTENDED_FRAMES: u32 = 1 << 4;
+    pub const FAST_PHR: u32 = 1 << 5;
+    pub const TIMESTAMP_FROM_PREAMBLE: u32 = 1 << 7;
+    pub const RX_TIMEOUT: u32 = 1 << 9;
+}
+
+/// SYS_STATUS and SYS_ENABLE bits.
+pub mod status {
+    pub const PLL_LOCKED: u32 = 1 << 1;
+    pub const TX_DONE: u32 = 1 << 7;
+    pub const TIMESTAMP_DONE: u32 = 1 << 10;
+    pub const PHR_ERROR: u32 = 1 << 12;
+    pub const RX_GOOD: u32 = 1 << 14;
+    pub const FCS_ERROR: u32 = 1 << 15;
+    pub const REED_SOLOMON_ERROR: u32 = 1 << 16;
+    pub const RX_TIMEOUT: u32 = 1 << 17;
+    pub const SPI_READY: u32 = 1 << 23;
+    pub const SFD_TIMEOUT: u32 = 1 << 26;
+    pub const START_PASSED: u32 = 1 << 27;
+
+    /// Everything that ends a reception.
+    pub const RX_ENDED: u32 =
+        RX_GOOD | PHR_ERROR | FCS_ERROR | REED_SOLOMON_ERROR | RX_TIMEOUT | SFD_TIMEOUT;
+
+    /// Clears every event. The first four bytes are SYS_STATUS bits 0 to 31, the
+    /// others bits 32 to 47. Reserved bits stay zero.
+    pub const CLEAR_ALL: [u8; 6] = [0xfe, 0xff, 0xbf, 0x3f, 0xf2, 0x1f];
+}
+
+/// OTP_CFG bits.
+pub mod otp_cfg {
+    pub const MANUAL: u16 = 1 << 0;
+    pub const READ: u16 = 1 << 1;
+    pub const LOAD_RX_TUNING: u16 = 1 << 6;
+    pub const LOAD_LDO: u16 = 1 << 7;
+    pub const LOAD_BIAS: u16 = 1 << 8;
+    pub const LOAD_RX_PARAMETERS: u16 = 1 << 10;
+    pub const SHORT_PREAMBLE: u16 = 2 << 11;
+    pub const CHANNEL_9: u16 = 1 << 13;
+}
+
+/// OTP addresses. The ones a module maker fills in are from the DWM3001C
+/// datasheet, table 10.
+pub mod otp {
+    pub const LDO_TUNE_LOW: u16 = 0x04;
+    pub const LDO_TUNE_HIGH: u16 = 0x05;
+    pub const BIAS_TUNE: u16 = 0x0a;
+    pub const TX_POWER_CH5: u16 = 0x11;
+    pub const TX_POWER_CH9: u16 = 0x13;
+    pub const ANTENNA_DELAY_CH5: u16 = 0x1a;
+    pub const ANTENNA_DELAY_CH9: u16 = 0x1c;
+    pub const XTAL_TRIM: u16 = 0x1e;
+    pub const RX_TUNE: u16 = 0x20;
+    pub const PLL_LOCK_CODE: u16 = 0x35;
+}

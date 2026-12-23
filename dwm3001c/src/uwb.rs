@@ -3,7 +3,7 @@
 //! This module does the board-level part: the bus, the interrupt line and the
 //! reset line. [`UwbSpi`] implements both the blocking `embedded-hal` and the
 //! async `embedded-hal-async` `SpiDevice` traits, so it works with either kind of
-//! DW3000 driver, such as `dw3000-ng`.
+//! driver, such as the async `dw3110`.
 //!
 //! The DW3110's WAKEUP pin is tied to ground inside the module. [`wake_up`] and
 //! [`wake_up_blocking`] wake the chip through its chip select instead.
@@ -50,8 +50,9 @@ pub struct UwbResources {
 impl UwbResources {
     /// Sets up the bus and the control lines.
     ///
-    /// The DW3110 only accepts an SPI clock below 7 MHz until its PLL has locked,
-    /// so start at [`Frequency::M4`] or less unless you know that it has.
+    /// The DW3110 takes up to 38 MHz, but at most 7 MHz while it starts up. A
+    /// driver that waits for the chip to be ready, like `dw3110`, can use
+    /// [`Frequency::M32`]. Use [`Frequency::M4`] if yours does not.
     pub fn into_uwb(
         self,
         irqs: impl Binding<SPIM3, spim::InterruptHandler<SPI3>> + 'static,

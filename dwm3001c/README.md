@@ -13,10 +13,15 @@ bind_interrupts!(struct Irqs {
 });
 
 let module = Dwm3001c::new(dwm3001c::config());
-let mut uwb = module.uwb.into_uwb(Irqs, Frequency::M4);
+let mut uwb = module.uwb.into_uwb(Irqs, Frequency::M32);
 uwb.reset.reset().await;
-// `uwb.spi` is an `embedded-hal` SPI device: hand it to a DW3000 driver.
+let mut radio = Dw3110::new(uwb.spi, uwb.irq, Delay);
+radio.init(dw3110::Config::default()).await?;
 ```
+
+`Dw3110` is from the [`dw3110`](https://github.com/noahdgrant/dwm3001-rs/tree/main/dw3110)
+crate. Other drivers work too: `uwb.spi` is an ordinary `embedded-hal` SPI device, both
+blocking and async.
 
 ## Internal wiring
 
