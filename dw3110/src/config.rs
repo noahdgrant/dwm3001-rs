@@ -27,6 +27,10 @@ pub struct Config {
     pub extended_frames: bool,
     /// Add a scrambled timestamp sequence (STS) of this length to every frame,
     /// and take receive times from it: see [`Dw3110::set_sts`](crate::Dw3110::set_sts).
+    ///
+    /// Use a [`preamble_length`](Self::preamble_length) of at least 128, and at
+    /// least as long as the STS. The chip compares the two, and with a shorter
+    /// preamble it rejects many good frames: up to a fifth in our tests.
     pub sts: Option<StsLength>,
     /// Transmit power.
     pub tx_power: TxPower,

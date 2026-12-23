@@ -57,9 +57,14 @@ with the wrong sequence, or one that is too weak to trust, gives
 # async fn example<S: SpiDevice, I: Wait, D: DelayNs>(
 #     mut radio: dw3110::Dw3110<S, I, D>, key: [u8; 16], nonce: u128,
 # ) -> Result<(), dw3110::Error<S::Error, I::Error>> {
-use dw3110::{Config, Start, StsLength};
+use dw3110::{Config, PreambleLength, Start, StsLength};
 
-let config = Config { sts: Some(StsLength::Units64), ..Config::default() };
+let config = Config {
+    // The STS needs a preamble that is at least as long.
+    preamble_length: PreambleLength::Symbols128,
+    sts: Some(StsLength::Units128),
+    ..Config::default()
+};
 radio.init(config).await?;
 radio.set_sts(&key, nonce).await?;
 radio.transmit(b"hello", Start::Now).await?;

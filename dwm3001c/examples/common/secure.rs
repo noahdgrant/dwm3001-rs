@@ -5,7 +5,7 @@ use core::time::Duration;
 
 use aes::Aes128;
 use cmac::{Cmac, KeyInit, Mac};
-use dw3110::{Config, StsLength, Ticks};
+use dw3110::{Config, PreambleLength, StsLength, Ticks};
 
 /// The secret that both boards know. Everything else is safe to overhear.
 ///
@@ -36,7 +36,9 @@ pub type Random = [u8; 16];
 
 pub fn radio_config() -> Config {
     Config {
-        sts: Some(StsLength::Units64),
+        // The STS needs a preamble that is at least as long.
+        preamble_length: PreambleLength::Symbols128,
+        sts: Some(StsLength::Units128),
         ..Config::default()
     }
 }
