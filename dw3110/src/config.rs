@@ -1,10 +1,11 @@
 //! Radio settings. Both ends of a link need the same ones.
 
-use crate::regs::{otp, sys_cfg};
+use crate::Address;
+use crate::regs::{otp, status, sys_cfg};
 
 /// Radio settings.
 ///
-/// Everything except [`tx_power`](Self::tx_power) and
+/// Everything except [`address`](Self::address), [`tx_power`](Self::tx_power) and
 /// [`antenna_delay`](Self::antenna_delay) must match on both ends of a link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -51,6 +52,16 @@ pub struct Config {
     /// preamble is short. In our tests that was up to 44 % with 64 symbols, 6 %
     /// with 128, 3 % with 256, and 1 % with 512.
     pub sts: Option<StsLength>,
+    /// The address of this board. With one, the chip ignores frames for other
+    /// boards by itself, and keeps listening. It ignores damaged frames as well,
+    /// because it cannot tell who they are for. Rarely, a damaged frame makes the
+    /// chip start the receive timeout again.
+    ///
+    /// It then only receives payloads that start with a [`Header`](crate::Header)
+    /// for this address, or for [`BROADCAST`](crate::BROADCAST). It checks neither
+    /// who sent a frame nor whether that is true, so this does not replace
+    /// [authentication](crate#secure-ranging).
+    pub address: Option<Address>,
     /// Transmit power.
     pub tx_power: TxPower,
     /// Antenna delay.
@@ -212,10 +223,23 @@ impl Config {
         if self.fast_header {
             value |= sys_cfg::FAST_PHR;
         }
+        if self.address.is_some() {
+            value |= sys_cfg::FRAME_FILTER | sys_cfg::KEEP_LISTENING;
+        }
         if self.sts.is_some() {
             value |= sys_cfg::TIMESTAMP_FROM_STS | sys_cfg::STS_BEFORE_HEADER;
         }
         value
+    }
+
+    /// The events that end a reception.
+    pub(crate) fn rx_events(&self) -> u32 {
+        // The chip also reports a checksum error for a frame that is for another
+        // board and has nothing after its header.
+        match self.address {
+            Some(_) => status::RX_GOOD | status::RX_TIMEOUT,
+            None => status::RX_ENDED,
+        }
     }
 
     pub(crate) fn chan_ctrl(&self) -> u16 {

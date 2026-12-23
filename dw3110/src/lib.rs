@@ -2,6 +2,7 @@
 #![no_std]
 #![warn(missing_docs)]
 
+mod address;
 mod config;
 mod error;
 pub mod ranging;
@@ -18,6 +19,7 @@ use embedded_hal_async::delay::DelayNs;
 use embedded_hal_async::digital::Wait;
 use embedded_hal_async::spi::SpiDevice;
 
+pub use address::{Address, BROADCAST, Header};
 pub use config::{
     AntennaDelay, Channel, Config, DataRate, PreambleCode, PreambleLength, Sfd, StsLength, TxPower,
 };
@@ -214,8 +216,9 @@ where
     ///
     /// The low 32 bits of the nonce are a counter. The chip counts up by half the
     /// [`StsLength`] for every frame that it sends or receives, so two boards that
-    /// take turns stay in step. After an error they may not be: set the key and
-    /// nonce again on both.
+    /// take turns stay in step. Frames that it ignores because of
+    /// [`Config::address`] count too. After an error the boards may not be in step:
+    /// set the key and nonce again on both.
     ///
     /// **Never use a nonce twice with the same key**, also not after a reset.
     /// Someone who recorded the first frame could send it again. The counter uses
@@ -259,7 +262,8 @@ where
     /// from `start`, covers the whole frame, and can be up to 1.07 seconds.
     ///
     /// A damaged frame ends the call with [`Error::BadFrame`]. In a loop that is
-    /// normal: call this again.
+    /// normal: call this again. With [`Config::address`], the chip ignores most
+    /// damaged frames.
     pub async fn receive<'a>(
         &mut self,
         buffer: &'a mut [u8],
@@ -302,7 +306,8 @@ where
         let units = timeout_units(timeout).ok_or(Error::TimeoutTooLong)?;
         self.prepare_transmit(payload).await?;
         self.set_rx_timeout(units).await?;
-        self.write_u32(regs::SYS_ENABLE, status::RX_ENDED).await?;
+        self.write_u32(regs::SYS_ENABLE, self.config.rx_events())
+            .await?;
         self.start(start, Command::TxThenRx, Command::DelayedTxThenRx)
             .await?;
 
@@ -490,6 +495,11 @@ where
 
     async fn configure_radio(&mut self) -> Result<(), Spi, Irq> {
         let config = self.config;
+        if let Some(address) = config.address {
+            // Before SYS_CFG, which turns the filter on.
+            self.write_u32(regs::PANADR, address.register()).await?;
+            self.write_u16(regs::FF_CFG, regs::FF_CFG_DATA).await?;
+        }
         self.write_u32(regs::SYS_CFG, config.sys_cfg()).await?;
         self.write_u16(regs::CHAN_CTRL, config.chan_ctrl()).await?;
         if let Some(length) = config.sts {
@@ -616,7 +626,8 @@ where
         self.prepare().await?;
         self.sniff(true).await?;
         self.set_rx_timeout(units).await?;
-        self.write_u32(regs::SYS_ENABLE, status::RX_ENDED).await?;
+        self.write_u32(regs::SYS_ENABLE, self.config.rx_events())
+            .await?;
         self.start(start, Command::Rx, Command::DelayedRx).await
     }
 

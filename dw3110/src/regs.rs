@@ -37,7 +37,12 @@ impl Command {
 }
 
 pub const DEV_ID: Reg = Reg(0x00, 0x00);
+/// The network in the high half, the address in the low half.
+pub const PANADR: Reg = Reg(0x00, 0x0c);
 pub const SYS_CFG: Reg = Reg(0x00, 0x10);
+pub const FF_CFG: Reg = Reg(0x00, 0x14);
+/// Let data frames through the filter.
+pub const FF_CFG_DATA: u16 = 1 << 1;
 pub const SYS_TIME: Reg = Reg(0x00, 0x1c);
 pub const TX_FCTRL: Reg = Reg(0x00, 0x24);
 pub const DX_TIME: Reg = Reg(0x00, 0x2c);
@@ -113,12 +118,16 @@ pub const TX_BUFFER: Reg = Reg(0x14, 0x00);
 
 /// SYS_CFG bits.
 pub mod sys_cfg {
+    pub const FRAME_FILTER: u32 = 1 << 0;
     pub const DISABLE_DOUBLE_BUFFER: u32 = 1 << 3;
     pub const EXTENDED_FRAMES: u32 = 1 << 4;
     pub const FAST_PHR: u32 = 1 << 5;
     pub const TIMESTAMP_FROM_PREAMBLE: u32 = 1 << 7;
     pub const TIMESTAMP_FROM_STS: u32 = 1 << 8;
     pub const RX_TIMEOUT: u32 = 1 << 9;
+    /// RXAUTR: listen again after a frame that the filter rejects, or a damaged
+    /// one.
+    pub const KEEP_LISTENING: u32 = 1 << 10;
     /// The STS goes between the start-of-frame delimiter and the header.
     pub const STS_BEFORE_HEADER: u32 = 1 << 12;
 }
