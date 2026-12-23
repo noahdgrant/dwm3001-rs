@@ -47,7 +47,8 @@ cargo run --release -p dwm3001c --features defmt --example uwb_tx -- --probe <VI
 ```
 
 `ranging_initiator` and `ranging_responder` go together in the same way, and both log the distance
-between the boards.
+between the boards. `secure_ranging_initiator` and `secure_ranging_responder` do the same, but
+protected against attackers who try to make the distance look shorter; only the responder logs it.
 
 The Bluetooth LE example is a package of its own, and also needs `libclang` to build:
 

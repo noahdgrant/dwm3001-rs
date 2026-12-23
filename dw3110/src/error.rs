@@ -20,6 +20,12 @@ pub enum Error<Spi, Irq> {
     /// The driver needs [`init`](crate::Dw3110::init) or
     /// [`wake`](crate::Dw3110::wake) first.
     NotRunning,
+    /// [`Config::sts`](crate::Config::sts) is on, but there is no key since the
+    /// last [`init`](crate::Dw3110::init) or [`wake`](crate::Dw3110::wake). Call
+    /// [`set_sts`](crate::Dw3110::set_sts) first.
+    NoStsKey,
+    /// [`Config::sts`](crate::Config::sts) is off, so a key does nothing.
+    StsOff,
     /// The payload does not fit in a frame.
     PayloadTooLong,
     /// The received payload does not fit in the buffer. This is its length.
@@ -52,6 +58,10 @@ pub enum BadFrame {
     /// The frame was fine, but the chip could not work out when it came in, or
     /// does not trust the time that it found.
     Timestamp,
+    /// The frame was fine, but its scrambled timestamp sequence (STS) was not the
+    /// expected one, or too weak to trust. The other board has another key or
+    /// nonce, the signal is bad, or someone is attacking.
+    Sts,
 }
 
 impl<Spi: fmt::Debug, Irq: fmt::Debug> fmt::Display for Error<Spi, Irq> {
@@ -64,6 +74,8 @@ impl<Spi: fmt::Debug, Irq: fmt::Debug> fmt::Display for Error<Spi, Irq> {
             Error::PllUnlocked => f.write_str("the PLL did not lock"),
             Error::CalibrationFailed => f.write_str("the receiver calibration failed"),
             Error::NotRunning => f.write_str("the chip is asleep or not initialised"),
+            Error::NoStsKey => f.write_str("the STS has no key"),
+            Error::StsOff => f.write_str("the STS is off"),
             Error::PayloadTooLong => f.write_str("the payload is too long"),
             Error::BufferTooSmall(n) => write!(f, "the buffer is too small for {n} bytes"),
             Error::TimeoutTooLong => f.write_str("the timeout is too long"),
