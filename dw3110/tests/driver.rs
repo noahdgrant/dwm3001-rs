@@ -8,8 +8,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use dw3110::{
-    AntennaDelay, BadFrame, Channel, Config, DataRate, Dw3110, Error, Instant, PreambleLength,
-    Start, StsLength, Ticks, TxPower,
+    Address, AntennaDelay, BadFrame, Channel, Config, DataRate, Dw3110, Error, Instant,
+    PreambleLength, Start, StsLength, Ticks, TxPower,
 };
 use embassy_futures::block_on;
 use embedded_hal::digital;
@@ -869,4 +869,40 @@ fn sniff_mode_is_only_for_receiving() {
     chip.air(Air::Frame(b"hello".to_vec()));
     block_on(radio.receive(&mut buffer, Start::Now, None)).unwrap();
     assert_eq!(chip.0.borrow().get(RX_SNIFF, 2), [0, 0]);
+}
+
+#[test]
+fn an_address_turns_the_filter_on() {
+    const PANADR: (u8, u8) = (0x00, 0x0c);
+    const FF_CFG: (u8, u8) = (0x00, 0x14);
+    let address = Some(Address {
+        network: 0x1234,
+        device: 0x0002,
+    });
+    let config = Config {
+        address,
+        ..Config::default()
+    };
+    let filters = |chip: &Shared| chip.0.borrow().u32(SYS_CFG) & (1 << 0 | 1 << 10);
+    let (chip, mut radio) = ready_radio(config);
+    assert_eq!(chip.0.borrow().u32(PANADR), 0x1234_0002);
+    assert_eq!(chip.0.borrow().u16(FF_CFG), 1 << 1);
+    assert_eq!(filters(&chip), 1 << 0 | 1 << 10);
+
+    // It stays on with a timeout, and neither an ignored frame nor a damaged one
+    // ends the call.
+    chip.air(Air::Events(1 << 29 | 1 << 12 | 1 << 15 | 1 << 16 | 1 << 26));
+    let timeout = Some(Duration::from_millis(1));
+    let mut buffer = [0; 8];
+    let result = block_on(radio.receive(&mut buffer, Start::Now, timeout));
+    assert_eq!(result, Err(Error::NoResponse));
+    assert_eq!(filters(&chip), 1 << 0 | 1 << 10);
+
+    block_on(radio.sleep()).unwrap();
+    block_on(radio.wake()).unwrap();
+    assert_eq!(chip.0.borrow().u32(PANADR), 0x1234_0002);
+    assert_eq!(filters(&chip), 1 << 0 | 1 << 10);
+
+    let (chip, _) = ready_radio(Config::default());
+    assert_eq!(filters(&chip), 0);
 }

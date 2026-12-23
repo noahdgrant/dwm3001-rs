@@ -12,14 +12,14 @@ It can:
 - turn the timestamps into a distance
 - tell you how strongly each frame came in
 - protect receive times from attackers with a scrambled timestamp sequence (STS)
+- ignore frames for other boards, without waking the processor
 - put the chip to sleep and wake it, which takes about 3 ms
 - use less power while it waits for a frame
 
 It uses the factory calibration that is stored in the chip, including the transmit
 power and antenna delays that Qorvo measured for each DWM3001C.
 
-It does not support angle of arrival (PDoA), frame filtering, or the chip's AES
-engine.
+It does not support angle of arrival (PDoA) or the chip's AES engine.
 
 ## Example
 
