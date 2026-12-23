@@ -847,8 +847,8 @@ fn sniff_mode() {
         sniff_off_micros: 100,
         ..Config::default()
     });
-    assert_eq!(chip.0.borrow().get(RX_SNIFF, 2), [2, 100]);
+    assert_eq!(chip.0.borrow().get(RX_SNIFF, 2), [3, 100]);
     block_on(radio.sleep()).unwrap();
     block_on(radio.wake()).unwrap();
-    assert_eq!(chip.0.borrow().get(RX_SNIFF, 2), [2, 100]);
+    assert_eq!(chip.0.borrow().get(RX_SNIFF, 2), [3, 100]);
 }

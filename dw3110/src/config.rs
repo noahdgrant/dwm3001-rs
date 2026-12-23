@@ -35,7 +35,7 @@ pub struct Config {
     /// for 128, 180 µs for 256, and 250 µs for 512 and more. With a weak signal,
     /// expect to lose frames sooner.
     ///
-    /// The chip listens for about 25 µs at a time, or 100 µs if the preamble is
+    /// The chip listens for about 33 µs at a time, or 130 µs if the preamble is
     /// 1024 symbols or longer.
     pub sniff_off_micros: u8,
     /// Add a scrambled timestamp sequence (STS) of this length to every frame,

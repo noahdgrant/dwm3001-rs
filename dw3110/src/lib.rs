@@ -45,8 +45,9 @@ const DEFAULT_XTAL_TRIM: u8 = 0x2e;
 const RX_TUNE: u32 = 0x1000_0240;
 
 /// How long a burst of listening lasts in SNIFF mode. The chip adds one to this
-/// number of preamble acquisition chunks. It receives nothing at all with less.
-const SNIFF_ON: u8 = 2;
+/// number of preamble acquisition chunks. The manual allows 2 as well, but then the
+/// chip never recognises an STS, except with the longest chunks.
+const SNIFF_ON: u8 = 3;
 
 /// When to start sending or receiving.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
