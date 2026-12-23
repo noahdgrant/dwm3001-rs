@@ -1,0 +1,21 @@
+name: Pull request title
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions: {}
+
+jobs:
+  # The title becomes the commit message on main, which release-please reads.
+  conventional-commit:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          types='build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test'
+          if ! grep -qE "^($types)(\([a-z0-9-]+\))?!?: [^ ]" <<<"$TITLE"; then
+            echo "::error::Start the title with a Conventional Commits type, such as 'fix: ' or 'feat(dw3110): '."
+            exit 1
+          fi
