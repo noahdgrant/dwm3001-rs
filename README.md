@@ -52,7 +52,7 @@ between the boards.
 The Bluetooth LE example is a package of its own, and also needs `libclang` to build:
 
 ```sh
-cd examples/ble
+cd dwm3001cdk/examples/ble
 cargo run --release
 ```
 

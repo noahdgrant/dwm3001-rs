@@ -3,13 +3,13 @@ resolver = "3"
 members = ["dw3110", "dwm3001c", "dwm3001cdk"]
 # Links Nordic's Bluetooth libraries, whose critical-section implementation
 # conflicts with the one the other examples use.
-exclude = ["examples/ble"]
+exclude = ["dwm3001cdk/examples/ble"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/noahdgrant/dwm3001-rs"
+repository = "https://github.com/noahdgrant/dwm3001c-rs"
 
 [profile.release]
 debug = 2

@@ -45,7 +45,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: examples/ble
+        working-directory: dwm3001cdk/examples/ble
     steps:
       - uses: actions/checkout@v7
         with:
@@ -63,7 +63,7 @@ jobs:
           echo "LIBCLANG_PATH=/usr/lib/llvm-$version/lib" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: examples/ble
+          workspaces: dwm3001cdk/examples/ble
       - run: cargo fmt --check
       - run: cargo clippy --locked -- -D warnings
       - run: cargo build --locked --release
