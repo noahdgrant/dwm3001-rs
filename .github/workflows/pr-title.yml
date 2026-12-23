@@ -1,21 +1,25 @@
-name: Pull request title
+name: PR title
+
+# Pull requests are squash-merged, so the title becomes the commit on main, and
+# release-please reads those commits to work out the next version and changelog.
+# The title must be a Conventional Commit (AGENTS.md).
 
 on:
   pull_request:
-    types: [opened, edited, reopened, synchronize]
+    types: [opened, synchronize, reopened, edited]
 
-permissions: {}
+# No cancelling: GitHub counts a cancelled run of a required check as a failure.
+
+permissions:
+  pull-requests: read
 
 jobs:
-  # The title becomes the commit message on main, which release-please reads.
-  conventional-commit:
+  conventional-title:
+    name: Conventional Commit title
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - env:
-          TITLE: ${{ github.event.pull_request.title }}
-        run: |
-          types='build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test'
-          if ! grep -qE "^($types)(\([a-z0-9-]+\))?!?: [^ ]" <<<"$TITLE"; then
-            echo "::error::Start the title with a Conventional Commits type, such as 'fix: ' or 'feat(dw3110): '."
-            exit 1
-          fi
+      - uses: ytanikin/pr-conventional-commits@6ac1cea04190fc076b0e539025501d7e7d241ac1 # 1.4.0
+        with:
+          task_types: '["build","chore","ci","docs","feat","fix","perf","refactor","style","test","revert"]'
+          add_label: 'false'
