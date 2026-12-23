@@ -60,9 +60,9 @@ with the wrong sequence, or one that is too weak to trust, gives
 use dw3110::{Config, PreambleLength, Start, StsLength};
 
 let config = Config {
-    // The STS needs a preamble that is at least as long.
-    preamble_length: PreambleLength::Symbols128,
-    sts: Some(StsLength::Units128),
+    // With a shorter preamble, the chip rejects more good frames.
+    preamble_length: PreambleLength::Symbols512,
+    sts: Some(StsLength::Units64),
     ..Config::default()
 };
 radio.init(config).await?;

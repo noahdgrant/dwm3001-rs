@@ -36,9 +36,9 @@ pub type Random = [u8; 16];
 
 pub fn radio_config() -> Config {
     Config {
-        // The STS needs a preamble that is at least as long.
-        preamble_length: PreambleLength::Symbols128,
-        sts: Some(StsLength::Units128),
+        // With a shorter preamble, the chip rejects more good frames.
+        preamble_length: PreambleLength::Symbols512,
+        sts: Some(StsLength::Units64),
         ..Config::default()
     }
 }
