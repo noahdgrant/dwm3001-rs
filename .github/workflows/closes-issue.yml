@@ -1,0 +1,40 @@
+name: PR closes an issue
+
+# Every pull request closes an issue (AGENTS.md).
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+# No cancelling: GitHub counts a cancelled run of a required check as a failure.
+
+permissions:
+  pull-requests: read
+  issues: read
+
+jobs:
+  closes-issue:
+    name: Closes an issue
+    # release-please's pull requests close no issue. A skipped job counts as
+    # passing, so they can still merge.
+    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.event.pull_request.head.ref, 'release-please--branches--')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        # GitHub's list of closed issues can lag an edit by a few seconds.
+        run: |
+          for _ in 1 2 3; do
+            closes="$(gh pr view "$PR" -R "$REPO" --json closingIssuesReferences \
+              -q '[.closingIssuesReferences[] | "#\(.number)"] | join(" ")')"
+            if [ -n "$closes" ]; then
+              echo "PR closes $closes"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::The PR body must have a line 'Closes #<issue>', naming an issue that exists. See AGENTS.md."
+          exit 1
