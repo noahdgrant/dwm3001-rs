@@ -29,6 +29,13 @@ jobs:
           rustup target add thumbv7em-none-eabihf
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
+      - name: dw3110 depends on neither board crate
+        run: |
+          tree=$(cargo tree --locked -p dw3110 --all-features --target all --edges normal,build,dev --prefix none)
+          if grep '^dwm3001' <<<"$tree"; then
+            echo "::error::dw3110 must work without the board crates."
+            exit 1
+          fi
       # Not --all-targets: there is no test harness for the module.
       - run: cargo clippy --locked --workspace --lib --examples -- -D warnings
       - run: cargo clippy --locked --workspace --lib --examples --all-features -- -D warnings
