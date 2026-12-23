@@ -85,8 +85,14 @@ pub struct Config {
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Channel {
     /// 6489.6 MHz.
+    ///
+    /// Wi-Fi in the 6 GHz band (Wi-Fi 6E and 7) uses the same frequencies, so expect
+    /// to lose some frames near an access point. In one of our tests that was 0.7 %,
+    /// most of them exactly as far apart as Wi-Fi beacons. Another 0.4 % to 5 % of the
+    /// frames had an [STS](Config::sts) that the chip rejected. On channel 9, right
+    /// before and after, both were below 0.1 %.
     Ch5,
-    /// 7987.2 MHz.
+    /// 7987.2 MHz, which is above the Wi-Fi bands.
     #[default]
     Ch9,
 }
