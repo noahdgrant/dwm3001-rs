@@ -299,7 +299,14 @@ fn poll_and_drop(future: impl Future) {
 
 #[test]
 fn init_uses_the_factory_calibration() {
-    let (chip, _) = ready_radio(Config::default());
+    let (chip, radio) = ready_radio(Config::default());
+    assert_eq!(
+        radio.antenna_delay(),
+        AntennaDelay::Ticks {
+            tx: 0x4009,
+            rx: 0x4020
+        }
+    );
     let chip = chip.0.borrow();
     assert_eq!(chip.u32(TX_POWER), 0x9999_9999);
     assert_eq!(chip.u16(TX_ANTD), 0x4009);

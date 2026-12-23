@@ -142,6 +142,7 @@ pub struct Dw3110<Spi, Irq, Delay> {
     delay: Delay,
     config: Config,
     tx_antenna_delay: Ticks,
+    rx_antenna_delay: u16,
     has_sts_key: bool,
     state: State,
 }
@@ -162,6 +163,7 @@ where
             delay,
             config: Config::default(),
             tx_antenna_delay: Ticks::new(0),
+            rx_antenna_delay: 0,
             has_sts_key: false,
             state: State::Uninitialised,
         }
@@ -305,6 +307,15 @@ where
         Instant::from_ticks(u64::from(start.start_time()) << 8) + self.tx_antenna_delay
     }
 
+    /// The antenna delay in use, as [`AntennaDelay::Ticks`]. It is zero before
+    /// [`init`](Self::init).
+    pub fn antenna_delay(&self) -> AntennaDelay {
+        AntennaDelay::Ticks {
+            tx: self.tx_antenna_delay.get() as u16,
+            rx: self.rx_antenna_delay,
+        }
+    }
+
     /// Puts the chip in its deepest sleep, until [`wake`](Self::wake) or a reset.
     pub async fn sleep(&mut self) -> Result<(), Spi, Irq> {
         self.idle().await?;
@@ -424,6 +435,7 @@ where
         self.write_u32(regs::RX_ANTD, cia_conf & !regs::CIA_CONF_MINIMAL)
             .await?;
         self.tx_antenna_delay = Ticks::new(u64::from(tx_delay));
+        self.rx_antenna_delay = rx_delay;
         Ok(())
     }
 
