@@ -16,8 +16,28 @@ env:
   CARGO_TERM_COLOR: always
   RUSTDOCFLAGS: -D warnings
 
+# A release-please pull request only changes versions and the changelog, and its code
+# was tested on main. It runs only `release-locks` here. A skipped job counts as passing,
+# so it can still merge.
+
 jobs:
+  release-locks:
+    name: Lock files match the versions
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'release-please--branches--') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: |
+          rustup update stable
+          rustup default stable
+      - run: cargo metadata --locked --format-version 1 > /dev/null
+      - run: cargo metadata --locked --format-version 1 --manifest-path dwm3001cdk/examples/ble/Cargo.toml > /dev/null
+
   workspace:
+    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'release-please--branches--')) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -49,6 +69,7 @@ jobs:
       - run: cargo package --locked --workspace
 
   ble-example:
+    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'release-please--branches--')) }}
     runs-on: ubuntu-latest
     defaults:
       run:
