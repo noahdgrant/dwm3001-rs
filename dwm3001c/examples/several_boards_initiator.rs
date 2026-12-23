@@ -12,7 +12,7 @@
 use core::time::Duration;
 
 use defmt_rtt as _;
-use dw3110::{Address, Config, Dw3110, Error, Header, Start, Ticks, ranging};
+use dw3110::{Address, Config, Dw3110, Error, Header, Start, Ticks, Timeout, ranging};
 use dwm3001c::embassy_nrf::{bind_interrupts, peripherals, spim};
 use dwm3001c::uwb::Frequency;
 use dwm3001c::{Dwm3001c, config};
@@ -31,7 +31,11 @@ const OWN: Address = Address {
 /// The boards to measure the distance to.
 const OTHERS: [u16; 3] = [2, 3, 4];
 
-const TIMEOUT: Duration = Duration::from_millis(5);
+/// The boards answer after 1 ms. When none does, stop listening right then.
+const TIMEOUT: Timeout = Timeout {
+    start: Some(Duration::from_millis(1)),
+    frame: Some(Duration::from_millis(2)),
+};
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
@@ -56,7 +60,7 @@ async fn main(_spawner: Spawner) {
                 sequence,
             };
             let (poll_sent, answer) = match radio
-                .transmit_then_receive(&poll.to_bytes(), Start::Now, &mut buffer, Some(TIMEOUT))
+                .transmit_then_receive(&poll.to_bytes(), Start::Now, &mut buffer, TIMEOUT)
                 .await
             {
                 Ok(result) => result,

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use dw3110::{
     Address, AntennaDelay, BadFrame, Channel, Config, DataRate, Dw3110, Error, Instant,
-    PreambleLength, Start, StsLength, Ticks, TxPower,
+    PreambleLength, Start, StsLength, Ticks, Timeout, TxPower,
 };
 use embassy_futures::block_on;
 use embedded_hal::digital;
@@ -36,6 +36,7 @@ const STS_KEY: (u8, u8) = (0x02, 0x0c);
 const STS_IV: (u8, u8) = (0x02, 0x1c);
 const DTUNE0: (u8, u8) = (0x06, 0x00);
 const RX_SFD_TOC: (u8, u8) = (0x06, 0x02);
+const PRE_TOC: (u8, u8) = (0x06, 0x04);
 const AON_CTRL: (u8, u8) = (0x0a, 0x04);
 const IP_TS: (u8, u8) = (0x0c, 0x00);
 const STS_TS: (u8, u8) = (0x0c, 0x08);
@@ -905,4 +906,88 @@ fn an_address_turns_the_filter_on() {
 
     let (chip, _) = ready_radio(Config::default());
     assert_eq!(filters(&chip), 0);
+}
+
+fn start_timeout(micros: u64) -> Timeout {
+    Timeout {
+        start: Some(Duration::from_micros(micros)),
+        ..Timeout::default()
+    }
+}
+
+#[test]
+fn receive_sets_the_preamble_timeout() {
+    // With chunks of 8 and 32 symbols of 1017.63 ns.
+    for (preamble_length, micros, chunks) in [
+        (PreambleLength::Symbols64, 1000, 123),
+        (PreambleLength::Symbols64, 0, 1),
+        (PreambleLength::Symbols64, 533_520, 65_535),
+        (PreambleLength::Symbols1024, 1000, 31),
+    ] {
+        let config = Config {
+            preamble_length,
+            ..Config::default()
+        };
+        let (chip, mut radio) = ready_radio(config);
+        chip.air(Air::Events(1 << 21));
+        let mut buffer = [0; 8];
+        let result = block_on(radio.receive(&mut buffer, Start::Now, start_timeout(micros)));
+        assert_eq!(result, Err(Error::Timeout));
+        assert_eq!(chip.0.borrow().u16(PRE_TOC), chunks);
+        let frame_timeout = chip.0.borrow().u32(SYS_CFG) & 1 << 9;
+        assert_eq!(frame_timeout, 0);
+
+        // Only for that call.
+        chip.air(Air::Frame(b"hi".to_vec()));
+        block_on(radio.receive(&mut buffer, Start::Now, None)).unwrap();
+        assert_eq!(chip.0.borrow().u16(PRE_TOC), 0);
+    }
+
+    let (_, mut radio) = ready_radio(Config::default());
+    let mut buffer = [0; 8];
+    let result = block_on(radio.receive(&mut buffer, Start::Now, start_timeout(534_000)));
+    assert_eq!(result, Err(Error::TimeoutTooLong));
+}
+
+#[test]
+fn transmit_then_receive_sets_the_preamble_timeout() {
+    let (chip, mut radio) = ready_radio(Config::default());
+    chip.air(Air::Events(1 << 21));
+    let mut buffer = [0; 8];
+    let timeout = start_timeout(1000);
+    let result = block_on(radio.transmit_then_receive(b"hi", Start::Now, &mut buffer, timeout));
+    assert_eq!(result, Err(Error::Timeout));
+    assert_eq!(chip.0.borrow().u16(PRE_TOC), 123);
+}
+
+#[test]
+fn the_preamble_timeout_is_set_again_after_sleep() {
+    let (chip, mut radio) = ready_radio(Config::default());
+    chip.air(Air::Events(1 << 21));
+    for _ in 0..2 {
+        let mut buffer = [0; 8];
+        let result = block_on(radio.receive(&mut buffer, Start::Now, start_timeout(1000)));
+        assert_eq!(result, Err(Error::Timeout));
+        assert_eq!(chip.0.borrow().u16(PRE_TOC), 123);
+        block_on(radio.sleep()).unwrap();
+        block_on(radio.wake()).unwrap();
+    }
+}
+
+#[test]
+fn a_preamble_timeout_turns_sniff_mode_off() {
+    let (chip, mut radio) = ready_radio(Config {
+        sniff_off_micros: 16,
+        ..Config::default()
+    });
+    chip.air(Air::Frame(b"hi".to_vec()));
+    let mut buffer = [0; 8];
+    for (timeout, sniff) in [
+        (Timeout::default(), [3, 16]),
+        (start_timeout(1000), [0, 0]),
+        (Timeout::default(), [3, 16]),
+    ] {
+        block_on(radio.receive(&mut buffer, Start::Now, timeout)).unwrap();
+        assert_eq!(chip.0.borrow().get((0x11, 0x1a), 2), sniff);
+    }
 }
