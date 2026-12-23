@@ -16,11 +16,51 @@ env:
   CARGO_TERM_COLOR: always
   RUSTDOCFLAGS: -D warnings
 
+# A pull request runs only the jobs that its files can affect, and main runs all of them.
+# A skipped job counts as passing, so the pull request can still merge.
+#
 # A release-please pull request only changes versions and the changelog, and its code
-# was tested on main. It runs only `release-locks` here. A skipped job counts as passing,
-# so it can still merge.
+# was tested on main. It runs only `release-locks`.
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      workspace: ${{ steps.files.outputs.workspace }}
+      ble: ${{ steps.files.outputs.ble }}
+    steps:
+      # The merge commit and its parents.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      # Every file needs a pattern. One without fails this job, and with it the others.
+      - id: files
+        if: github.event_name == 'pull_request'
+        env:
+          RELEASE: ${{ github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'release-please--branches--') }}
+        run: |
+          if [ "$RELEASE" = true ]; then
+            printf 'workspace=false\nble=false\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          neither='^(\.github/workflows/(closes-issue|pr-title|release-please)\.yml|\.gitignore|\.release-please-manifest\.json|release-please-config\.json|(AGENTS|CHANGELOG|CLAUDE|README)\.md|LICENSE)$'
+          only_ble='^dwm3001cdk/examples/ble/'
+          only_workspace='^(Cargo\.lock|(dw3110|dwm3001c|dwm3001cdk)/(LICENSE|README\.md)|dw3110/tests/.*|dwm3001c(dk)?/examples/[^/]*\.rs)$'
+          both='^(\.cargo/config\.toml|\.github/workflows/ci\.yml|Cargo\.toml|(dw3110|dwm3001c|dwm3001cdk)/(Cargo\.toml|src/.*)|dwm3001c/(build\.rs|memory\.x|examples/common/.*))$'
+          files=$(git diff --name-only --no-renames HEAD^1 HEAD)
+          echo "$files"
+          if unknown=$(grep -vE "$neither|$only_ble|$only_workspace|$both" <<<"$files"); then
+            echo "::error::Add a pattern to the changes job in ci.yml for: ${unknown//$'\n'/ }"
+            exit 1
+          fi
+          needs() { grep -qE "$both|$1" <<<"$files" && echo true || echo false; }
+          {
+            echo "workspace=$(needs "$only_workspace")"
+            echo "ble=$(needs "$only_ble")"
+          } | tee -a "$GITHUB_OUTPUT"
+
   release-locks:
     name: Lock files match the versions
     if: ${{ github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'release-please--branches--') }}
@@ -37,9 +77,15 @@ jobs:
       - run: cargo metadata --locked --format-version 1 --manifest-path dwm3001cdk/examples/ble/Cargo.toml > /dev/null
 
   workspace:
-    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'release-please--branches--')) }}
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.workspace != 'false' }}
     runs-on: ubuntu-latest
     steps:
+      # A skipped job would count as passing.
+      - if: needs.changes.result != 'success'
+        run: |
+          echo "::error::The changes job failed."
+          exit 1
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -69,12 +115,19 @@ jobs:
       - run: cargo package --locked --workspace
 
   ble-example:
-    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'release-please--branches--')) }}
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.ble != 'false' }}
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: dwm3001cdk/examples/ble
     steps:
+      # A skipped job would count as passing.
+      - if: needs.changes.result != 'success'
+        working-directory: .
+        run: |
+          echo "::error::The changes job failed."
+          exit 1
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
