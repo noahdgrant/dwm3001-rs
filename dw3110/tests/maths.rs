@@ -1,6 +1,6 @@
 //! Clock and distance arithmetic.
 
-use dw3110::ranging::{double_sided, single_sided};
+use dw3110::ranging::{antenna_delay_error, double_sided, single_sided};
 use dw3110::{ClockOffset, Instant, Ticks};
 
 /// Ticks per second.
@@ -76,4 +76,27 @@ fn nonsense_does_not_panic() {
     assert!(double_sided(huge, huge, huge, huge).is_finite());
     assert!(single_sided(huge, zero, ClockOffset::from_raw(i16::MIN)).is_finite());
     assert!(single_sided(zero, huge, ClockOffset::from_raw(i16::MIN)).is_finite());
+}
+
+/// The distance that two boards measure if each of their four antenna delays is
+/// set `missing` ticks too low.
+fn measured(metres: f64, missing: i64) -> f32 {
+    // Each board sees its frames leave too early and arrive too late.
+    let late = 2 * missing as u64;
+    let flight = (metres / LIGHT_IN_AIR * RATE).round() as u64;
+    let reply = 1_000_000;
+    let round = Ticks::new(reply + 2 * flight + late);
+    let seen_reply = Ticks::new(reply.wrapping_sub(late));
+    double_sided(round, seen_reply, round, seen_reply)
+}
+
+#[test]
+fn antenna_delay_error_finds_what_is_missing() {
+    for missing in [0, 1, 7, 100, 16_000] {
+        assert_eq!(
+            antenna_delay_error(measured(1.5, missing), 1.5),
+            missing as i32
+        );
+    }
+    assert_eq!(antenna_delay_error(1.0, 1.1), -11);
 }

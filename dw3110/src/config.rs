@@ -154,6 +154,9 @@ pub enum TxPower {
 
 /// The time a signal takes between the chip and the antenna, in ticks of about
 /// 15.65 ps. Ranging needs it: 1 tick too few adds about 5 mm.
+///
+/// To measure it, see
+/// [`ranging::antenna_delay_error`](crate::ranging::antenna_delay_error).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum AntennaDelay {

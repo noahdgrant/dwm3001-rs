@@ -60,3 +60,23 @@ pub fn double_sided(round_a: Ticks, reply_b: Ticks, round_b: Ticks, reply_a: Tic
     let ticks = (round_a * round_b - reply_a * reply_b) as f32 / sum as f32;
     ticks * METRES_PER_TICK
 }
+
+/// How far the antenna delays are off, from a distance that you know. Both are in
+/// metres. Use the average of many measurements.
+///
+/// The result is in ticks. Add it to the transmit *and* receive delay
+/// ([`AntennaDelay::Ticks`](crate::AntennaDelay::Ticks)) of
+///
+/// - both boards, if they have the same design and the same settings. That
+///   splits the error evenly between them.
+/// - just one board, but twice, if you trust the delays of the other one.
+///
+/// Calibrate with the antennas in clear view of each other, at least a few
+/// wavelengths (0.5 m) apart, and angled as they will be in use. This corrects an
+/// error that is the same everywhere. It cannot correct one that changes with the
+/// angle or the surroundings: that only moves it somewhere else.
+pub fn antenna_delay_error(measured: f32, actual: f32) -> i32 {
+    // Each frame crosses one transmit and one receive delay, so when all four are
+    // short by a tick, the flight seems two ticks too long.
+    libm::roundf((measured - actual) / METRES_PER_TICK / 2.0) as i32
+}

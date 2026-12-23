@@ -50,6 +50,10 @@ cargo run --release -p dwm3001c --features defmt --example uwb_tx -- --probe <VI
 between the boards. `secure_ranging_initiator` and `secure_ranging_responder` do the same, but
 protected against attackers who try to make the distance look shorter; only the responder logs it.
 
+If the distances are off by the same amount everywhere, for example because of a case, run
+`calibrate_antenna_delay` on one board and `ranging_responder` on the other. It logs the antenna
+delay to use.
+
 The Bluetooth LE example is a package of its own, and also needs `libclang` to build:
 
 ```sh
