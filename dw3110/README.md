@@ -18,6 +18,7 @@ It can:
 - send and receive frames that are only an STS, without data (SP3)
 - ignore frames for other boards, without waking the processor
 - measure its temperature, and calibrate again when that changed a lot
+- measure its supply voltage, to watch a battery
 - trim its crystal, to match the clock of another board
 - change its settings without a reset, also the channel
 - keep transmitting, for tests in a lab

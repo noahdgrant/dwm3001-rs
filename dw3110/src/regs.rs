@@ -107,8 +107,8 @@ pub const LDO_RLOAD: Reg = Reg(0x07, 0x51);
 pub const SAR_CTRL: Reg = Reg(0x08, 0x00);
 /// Bit 0 says that it is done.
 pub const SAR_STATUS: Reg = Reg(0x08, 0x04);
-/// The temperature, in the second byte of SAR_READING.
-pub const SAR_TEMPERATURE: Reg = Reg(0x08, 0x09);
+/// The supply voltage, then the temperature.
+pub const SAR_READING: Reg = Reg(0x08, 0x08);
 pub const PG_TEST: Reg = Reg(0x08, 0x18);
 pub const PG_TEST_CARRIER: u16 = 0x000f;
 pub const PLL_CFG: Reg = Reg(0x09, 0x00);
@@ -270,6 +270,10 @@ pub mod otp_cfg {
 pub mod otp {
     pub const LDO_TUNE_LOW: u16 = 0x04;
     pub const LDO_TUNE_HIGH: u16 = 0x05;
+    /// What the supply voltage monitor reads at 3.0 V, in the third byte. The manual
+    /// does not say which byte; with this one, two boards agreed with another ADC
+    /// to 0.05 V.
+    pub const VOLTAGE: u16 = 0x08;
     /// What the temperature sensor reads at 22 °C, in the low byte.
     pub const TEMPERATURE: u16 = 0x09;
     pub const BIAS_TUNE: u16 = 0x0a;
