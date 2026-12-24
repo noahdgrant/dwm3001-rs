@@ -85,12 +85,23 @@ pub const PRE_TOC: Reg = Reg(0x06, 0x04);
 pub const DTUNE3: Reg = Reg(0x06, 0x0c);
 /// The top byte of DTUNE4.
 pub const DTUNE4_SFD_HOLD_OFF: Reg = Reg(0x06, 0x13);
+pub const RF_ENABLE: Reg = Reg(0x07, 0x00);
+pub const RF_CTRL_MASK: Reg = Reg(0x07, 0x04);
+pub const RF_SWITCH: Reg = Reg(0x07, 0x14);
+/// Connects the transmitter to the first antenna port, all the time.
+pub const RF_SWITCH_TRANSMIT: u32 = 0x01 << 24 | 1 << 16 | 1 << 12 | 1 << 8;
 pub const RF_TX_CTRL_1: Reg = Reg(0x07, 0x1a);
 pub const RF_TX_CTRL_2: Reg = Reg(0x07, 0x1c);
+pub const TX_TEST: Reg = Reg(0x07, 0x28);
+/// The first pulse generator.
+pub const TX_TEST_CARRIER: u8 = 1 << 3;
 pub const SAR_TEST: Reg = Reg(0x07, 0x34);
 /// Turns the temperature sensor on.
 pub const SAR_TEST_TEMPERATURE: u8 = 1 << 2;
 pub const LDO_CTRL: Reg = Reg(0x07, 0x48);
+/// The transmitter's three regulators and their references. The manual does not
+/// describe these bits.
+pub const LDO_CTRL_TRANSMIT: u32 = 1 << 27 | 1 << 22 | 1 << 21 | 1 << 11 | 1 << 6 | 1 << 5;
 pub const LDO_RLOAD: Reg = Reg(0x07, 0x51);
 /// Bit 0 starts a measurement of the temperature and the supply voltage.
 pub const SAR_CTRL: Reg = Reg(0x08, 0x00);
@@ -98,6 +109,8 @@ pub const SAR_CTRL: Reg = Reg(0x08, 0x00);
 pub const SAR_STATUS: Reg = Reg(0x08, 0x04);
 /// The temperature, in the second byte of SAR_READING.
 pub const SAR_TEMPERATURE: Reg = Reg(0x08, 0x09);
+pub const PG_TEST: Reg = Reg(0x08, 0x18);
+pub const PG_TEST_CARRIER: u16 = 0x000f;
 pub const PLL_CFG: Reg = Reg(0x09, 0x00);
 pub const PLL_CC: Reg = Reg(0x09, 0x04);
 pub const PLL_CAL: Reg = Reg(0x09, 0x08);
@@ -143,11 +156,19 @@ pub const STS_CHECKS: Reg = Reg(0x0e, 0x19);
 /// STS_CQ_EN and FP_AGREED_EN, without STS_PGR_EN and STS_SS_EN. Those two compare
 /// the STS with the preamble, and reject good frames.
 pub const STS_CHECKS_ON: u8 = 1 << 5 | 1 << 4;
+/// DIAG_TMC in the manual.
+pub const TEST_CTRL: Reg = Reg(0x0f, 0x24);
+/// TX_PSTM: send the frame again after the time in [`DX_TIME`].
+pub const TEST_CTRL_REPEAT: u32 = 1 << 4;
 pub const SYS_STATE: Reg = Reg(0x0f, 0x30);
 pub const CLK_CTRL: Reg = Reg(0x11, 0x04);
 pub const SEQ_CTRL: Reg = Reg(0x11, 0x08);
 /// Bursts of listening in the first byte, the pauses between in the second.
 pub const RX_SNIFF: Reg = Reg(0x11, 0x1a);
+/// TXFSEQ in the manual.
+pub const TX_SEQUENCE: Reg = Reg(0x11, 0x12);
+/// Do not turn parts of the transmitter off between pulses.
+pub const TX_SEQUENCE_OFF: u32 = 0x0d2_0874;
 pub const BIAS_CTRL: Reg = Reg(0x11, 0x1f);
 pub const RX_BUFFER: Reg = Reg(0x12, 0x00);
 pub const TX_BUFFER: Reg = Reg(0x14, 0x00);
@@ -166,6 +187,8 @@ pub mod clk_ctrl {
     pub const AUTOMATIC: u16 = 0x0200;
     /// ACC_CLK_EN and ACC_MCLK_EN, to read the channel impulse response.
     pub const READ_CIR: u16 = AUTOMATIC | 1 << 6 | 1 << 15;
+    /// Run the system and the transmitter from the PLL, all the time.
+    pub const TRANSMIT: u16 = AUTOMATIC | 0b01 << 4 | 0b10;
     /// Run from the fast RC oscillator instead of the PLL.
     pub const FAST_RC: u16 = AUTOMATIC | 0b11;
 }

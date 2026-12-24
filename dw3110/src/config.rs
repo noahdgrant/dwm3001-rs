@@ -446,6 +446,14 @@ impl Channel {
         }
     }
 
+    /// RF_ENABLE and RF_CTRL_MASK to keep the transmitter on (table 29).
+    pub(crate) fn transmitter_blocks(self) -> u32 {
+        match self {
+            Channel::Ch5 => 0x0200_3c00,
+            Channel::Ch9 => 0x0200_1c00,
+        }
+    }
+
     pub(crate) fn pll_cfg(self) -> u16 {
         match self {
             Channel::Ch5 => 0x1f3c,

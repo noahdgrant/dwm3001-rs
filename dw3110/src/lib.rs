@@ -595,6 +595,65 @@ where
         Ok(())
     }
 
+    /// Sends the same frame again and again, for tests of the transmitter in a lab.
+    /// `interval` is from the start of one frame to the start of the next. If the frame
+    /// takes longer than that, there is only a short pause in between.
+    ///
+    /// This goes on until you reset the chip, without the processor. Every other call
+    /// returns [`Error::NotRunning`] until then: reset the chip through its reset line
+    /// and call [`init`](Self::init).
+    ///
+    /// With [`Config::sts`], call [`set_sts`](Self::set_sts) first.
+    ///
+    /// **Only use this in a shielded lab.** Regulations limit how much a UWB device may
+    /// send, and this can go far beyond that.
+    pub async fn repeat_frame(&mut self, payload: &[u8], interval: Ticks) -> Result<(), Spi, Irq> {
+        self.prepare_transmit(payload).await?;
+        // If this fails halfway, only a reset helps.
+        self.state = State::Uninitialised;
+        self.force_transmitter().await?;
+        let test = self.read_u32(regs::TEST_CTRL).await?;
+        self.write_u32(regs::TEST_CTRL, test | regs::TEST_CTRL_REPEAT)
+            .await?;
+        // In steps of 256 ticks. We measured that the chip adds two of them. It also
+        // needs a value of at least two.
+        let interval = (interval.get() / 256)
+            .saturating_sub(2)
+            .clamp(2, u64::from(u32::MAX));
+        self.write_u32(regs::DX_TIME, interval as u32).await?;
+        self.command(Command::Tx).await
+    }
+
+    /// Sends an unmodulated carrier, to measure the frequency in a lab.
+    ///
+    /// Like [`repeat_frame`](Self::repeat_frame), this goes on until you reset the chip.
+    ///
+    /// **Only use this in a shielded lab.** All the power is at a single frequency, which
+    /// regulations do not allow.
+    pub async fn transmit_carrier(&mut self) -> Result<(), Spi, Irq> {
+        self.idle().await?;
+        // If this fails halfway, only a reset helps.
+        self.state = State::Uninitialised;
+        let regulators = self.read_u32(regs::LDO_CTRL).await?;
+        self.write_u32(regs::LDO_CTRL, regulators | regs::LDO_CTRL_TRANSMIT)
+            .await?;
+        self.force_transmitter().await?;
+        self.write_u32(regs::TX_SEQUENCE, regs::TX_SEQUENCE_OFF)
+            .await?;
+        self.write(regs::TX_TEST, &[regs::TX_TEST_CARRIER]).await?;
+        self.write_u16(regs::PG_TEST, regs::PG_TEST_CARRIER).await
+    }
+
+    /// Keeps the transmitter on, also between frames.
+    async fn force_transmitter(&mut self) -> Result<(), Spi, Irq> {
+        let blocks = self.config.channel.transmitter_blocks();
+        self.write_u32(regs::RF_ENABLE, blocks).await?;
+        self.write_u32(regs::RF_SWITCH, regs::RF_SWITCH_TRANSMIT)
+            .await?;
+        self.write_u32(regs::RF_CTRL_MASK, blocks).await?;
+        self.write_u16(regs::CLK_CTRL, clk_ctrl::TRANSMIT).await
+    }
+
     /// Reads a register, for things that this driver does not support. `file` and
     /// `offset` are as in chapter 8 of the DW3000 User Manual: 0x07:48 is file 0x07
     /// and offset 0x48. The lowest byte comes first.
