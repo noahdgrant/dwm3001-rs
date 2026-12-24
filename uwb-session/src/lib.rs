@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod controlee;
+mod controller;
 mod error;
 mod frame;
 mod keys;
@@ -11,12 +13,20 @@ mod params;
 mod ranging;
 mod session;
 #[cfg(test)]
+mod simulator;
+mod step;
+#[cfg(test)]
 mod tests;
+mod time;
 
+pub use controlee::Controlee;
+pub use controller::Controller;
 pub use error::{ParamsError, ReadError};
 pub use frame::Frame;
 pub use keys::Sts;
-pub use message::{Action, Angle, Control, RangingResult, Report, Round, Schedule};
+pub use message::{Angle, RangingResult};
 pub use params::{Addresses, Channel, Params, PreambleCode, RadioSettings, Sfd, VUpper};
-pub use ranging::{Intervals, TimeOfFlight, time_of_flight};
+pub use ranging::TimeOfFlight;
 pub use session::Session;
+pub use step::{Cause, End, Failure, Limits, Message, Outcome, RoundReport, Step};
+pub use time::{FrameStart, Instant, Rmarker, Window};

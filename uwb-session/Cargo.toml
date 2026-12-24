@@ -1,6 +1,6 @@
 [package]
 name = "uwb-session"
-description = "Keys and messages of FiRa-style UWB ranging sessions"
+description = "FiRa-style UWB ranging sessions: keys, messages and timing, without I/O"
 # Not the version of the workspace: this crate is not released yet.
 version = "0.0.0"
 publish = false

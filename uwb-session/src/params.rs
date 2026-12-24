@@ -3,6 +3,7 @@
 use core::fmt;
 
 use crate::ParamsError;
+use crate::time::{HORIZON, RSTU};
 
 /// The parameters of a session with one controller and one controlee.
 ///
@@ -30,10 +31,14 @@ pub struct Params {
     /// Send the PHY header at 6.81 Mb/s instead of 850 kb/s.
     pub fast_header: bool,
     /// Length of a slot in units of 1/1200 ms (RSTU). 2400 is 2 ms.
+    ///
+    /// A slot has to hold a frame of up to 180 µs, and then the work of both devices
+    /// until the next slot starts. That depends on the devices and is not checked, so be
+    /// careful with less than 2 ms.
     pub slot_rstu: u16,
     /// Length of a block in milliseconds. There is one distance per block.
     pub block_ms: u32,
-    /// Length of a round in slots.
+    /// Length of a round in slots. All together may take up to 4.3 seconds.
     pub slots_per_round: u16,
     /// The first half of the STS's V.
     pub v_upper: VUpper,
@@ -71,7 +76,7 @@ pub struct Addresses {
 /// 3. vendor ID reversed, IV
 /// 4. IV, vendor ID
 ///
-/// If the order is wrong, [`read_control`](crate::Session::read_control) works, but
+/// If the order is wrong, the controlee hears the control messages, but
 /// the radio accepts no ranging frame.
 ///
 /// `Debug` and `defmt` do not show the bytes.
@@ -204,10 +209,32 @@ impl Params {
             return Err(ParamsError::RoundTooShort);
         }
         let slots = u64::from(self.block_ms) * 1200 / u64::from(self.slot_rstu);
-        if u64::from(self.slots_per_round) > slots {
+        let round = u64::from(self.slots_per_round) * self.slot_rctu();
+        if u64::from(self.slots_per_round) > slots || round > HORIZON {
             return Err(ParamsError::RoundTooLong);
         }
         u32::try_from(slots).map_err(|_| ParamsError::BlockTooLong)
+    }
+
+    /// The length of a slot.
+    pub(crate) fn slot_rctu(&self) -> u64 {
+        u64::from(self.slot_rstu) * RSTU
+    }
+
+    /// The length of a block.
+    pub(crate) fn block_rctu(&self) -> u64 {
+        u64::from(self.block_ms) * 1200 * RSTU
+    }
+
+    /// From one block with a round to the next one, for the controller.
+    pub(crate) fn turn_rctu(&self) -> u64 {
+        self.blocks_rctu(self.block_stride)
+    }
+
+    /// The length of a block and the `stride` that are skipped after it. Years are long
+    /// enough, so this does not overflow.
+    pub(crate) fn blocks_rctu(&self, stride: u8) -> u64 {
+        self.block_rctu().saturating_mul(u64::from(stride) + 1)
     }
 
     /// What goes into the keys, so that they differ if the devices disagree.

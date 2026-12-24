@@ -101,8 +101,8 @@ A round must therefore have at least 6 slots (DS) or 5 (SS), one fewer without t
 | Result report phase | 0 or 1 | 1 | no: sent in the CM | no |
 | Contents of result report | ToF, azimuth, elevation, figure of merit: each on or off | only ToF on | no: sent in the RRRM | no |
 | Initiation time | ms from start of session to block 0 | 0 | no | no |
-| Maximum consecutive failed rounds | count; 0 = no limit | 0 | no | no |
-| Maximum number of measurements | count; 0 = no limit | 0 | no | no |
+| Maximum consecutive failed rounds | count, see 8.6; 0 = no limit | 0 | no | no |
+| Maximum number of measurements | count of rounds, with or without a result, see 8.6; 0 = no limit | 0 | no | no |
 | Key rotation and exponent n | on/off; 2^n blocks | off | yes; not for static STS | no |
 
 The parameters for "measurement report at the initiator", for non-deferred mode and for the number of in-band termination attempts exist in name only. They have no effect in the studied implementation [S]. Do not use them with this peer.
@@ -380,7 +380,7 @@ The controlee does not assume the slot plan of section 1. It uses the entries.
 | Entry of type 6 for me | not filtered. Role 1: listens for a data frame in that slot and ignores its content. Role 0: would send a data frame without a payload IE | do not use the slot, neither send nor listen; keep the rest of the CM. Never send such an entry |
 | Role and type disagree (type 0, 2, 3 or 4 with role 0; type 1 or 5 with role 1) | not checked. The role decides who sends, the type decides the kind of frame. It would thus send an RIM itself | reject the CM if the entry is relevant to me |
 | Role 1 with an address that is neither mine nor the configured controller's | accepted; the address has no effect. The nonce uses the configured controller address | same, or reject. No evidence that a peer needs either |
-| N = 0, or no entry for me | valid. Takes over timing and stride, does nothing else in this round. The round counts as neither failed nor measured | same |
+| N = 0, or no entry for me | valid. Takes over timing and stride, does nothing else in this round. The round counts as successful and as a measurement (8.6) | same, but do not count it as a measurement |
 | Some of RIM, RRM, RFM (DS only) and MRM missing for me | not checked. Runs the slots that are listed and may compute a distance from times that were never taken: a defect | take over timing and stride, send nothing, report no distance in this round |
 | No RRRM entry for me | valid: the result report is off | same |
 | Stop entries before or between slot entries | order does not matter | same |
@@ -473,6 +473,14 @@ Let C be the frame start of the received CM on the controlee's clock: RMARKER ti
 
 - In a slot with an expected frame (not the CM), the receiver opens about 16.4 µs before the slot start (that is the start-up time of the radio) and gives up if there is no preamble until roughly 98 µs after the slot start [I: calculated from the DW3000 settings: 14 units of 8 preamble symbols].
 - Synchronised controlee, CM: open at expected time − M and close at expected time + M, plus the same start-up and detection times. M = (stride + 1) × block duration × 100 ppm. With 200 ms and stride 0: 20 µs.
+- In the CM window the first reception ends the wait, also if the frame is bad or foreign. The round then has failed. Better: start the receiver again until the window closes [R].
+
+**Wider windows** [R]. Window widths are not visible on air, so each receiver may choose its own [I].
+
+- **CM window**: M = 100 ppm × time since the last valid CM is fine. For the first turn after a CM this is the M of the studied implementation. It covers two clocks of ±20 ppm (40 ppm together) with a factor of 2.5, at any stride and after any number of missed CMs.
+- **Slots inside the round**: the studied implementation does not widen these [S]. The need is small: 40 ppm over 58 ms (slot 29 of 2 ms) is 2.3 µs, about the 2 µs by which frames are sent late, and the loss of a few preamble symbols does no harm [I]. Widening by 100 ppm of the time since the CM is allowed (5.8 µs in slot 29), if the radio has finished the previous slot by then and the later closing still leaves the time of 8.7.
+- **Never shift send times.** Widening is for receiving only. A controlee sends at C + s × slot duration + 2 µs.
+- A wide CM window can start before the previous work of the radio ends, or be longer than a slot. The first is harmless if it is cut there. In the second case frames of other sessions may fall into it, so do not stop at the first bad frame. Take the slot times from the CM that arrived, not from the expected time.
 
 **When a slot has failed** [S unless marked]. The same on both sides. Reception has failed at the first of these events:
 
@@ -509,7 +517,7 @@ Block numbers are 32 bits. No wrap-around handling was seen for them. The index 
 
 ### 8.5 First access and resynchronisation of the controlee [S]
 
-An unsynchronised controlee has no block number. It listens for data frames without a break: each attempt is one block duration + one slot long, then the next one starts, until a CM arrives [choice]. From a CM of its session it takes the running index X and computes, with D = X − initial index:
+An unsynchronised controlee has no block number. It listens for data frames until a CM arrives (see "Listening" below for how long). From a CM of its session it takes the running index X and computes, with D = X − initial index:
 
 - block = floor(D / slots per block)
 - remainder q = D mod slots per block
@@ -525,9 +533,35 @@ The slot must be 0 for a CM, and the round must be below rounds per block. The s
 
 After that it is synchronised and joins the **same** round at once, if the remaining listening time is enough [choice]. The controlee can thus join at any time in the session, and the initiation time does not need to match.
 
-**Loss.** At the end of each round the controlee computes n = current block − block of the last received CM. It stays synchronised while n × block duration × 30 ppm ≤ M [choice]. With stride 0 it is still synchronised after 3 blocks without a CM, and starts continuous listening after the 4th. During missed rounds M does not grow.
+**Loss.** At the end of each round the controlee computes n = current block − block of the last received CM. It stays synchronised while n × block duration × 30 ppm ≤ M [choice]. Both sides of this grow with the stride, so the result is the same for every stride: still synchronised after 3 turns without a CM, listening after the 4th. During missed rounds M does not grow.
 
-Its own block number keeps running during loss. A received CM always replaces it.
+**Constant or growing M.** With the constant M, turn k after the last CM is caught only if the two clocks differ by less than about 100 / k ppm: 100, 50, 33 and 25 ppm for the four turns [I: arithmetic]. Clocks of ±20 ppm can differ by 40 ppm, so turns 3 and 4 may be lost although the controller sends. At short intervals the fixed detection time of 8.3 (98 µs) hides this; at long ones it does not:
+
+| Interval 51.2 s (stride 255, 200 ms), 40 ppm | Turn 1 | Turn 2 | Turn 3 | Turn 4 |
+|---|---|---|---|---|
+| Offset | 2.0 ms | 4.1 ms | 6.1 ms | 8.2 ms |
+| Constant M | 5.1 ms | 5.1 ms | 5.1 ms | 5.1 ms |
+| M growing with the time since the CM | 5.1 ms | 10.2 ms | 15.4 ms | 20.5 ms |
+
+Let M grow with each missed CM, as in 8.3 [R]. It is compatible: the controller sees no difference, and the controlee answers at times taken from the CM that it received [I]. With a growing M the 30 ppm rule has no meaning any more. Replace it with a plain count of missed turns: 4, as the rule gives, is a good value [R].
+
+**Listening** [S][choice]. One attempt of the studied controlee reserves one block + one slot and has the receiver on for one block of it. The next attempt starts at the end of the last one, or at the start of the next used block by its own count, whichever is later. This has three effects:
+
+- With stride 0 it listens almost without a break. The gap of one slot moves by one slot each time, so a CM is missed at most once because of it.
+- With stride s it listens in only one block of s + 1, beginning at its own estimate of the block start and without a margin before it. If its clock is slow against the controller's, the CM comes before that and is missed each time: a defect [I: follows from the times]. Before the first CM the stride is the one configured on the controlee itself, normally 0.
+- The first reception ends an attempt, also a bad or foreign frame. The next attempt may start only with the next block.
+
+**Recommended length of an attempt** [R]. Nothing on air depends on it, so an attempt may last until the end of the next used block, or longer. The conditions are:
+
+- The receiver stays on without a gap and goes on after bad or foreign frames.
+- The total time without a gap is at least (stride + 1) × block duration + one slot, with the controller's stride. Only then is a CM certain to fall into it. If the stride is unknown, or the controller may have restarted, listen until a CM arrives, and do not trust the own estimate of which blocks are used.
+- Do not listen only in the expected used blocks. This finds the old grid again, but not a restarted controller.
+- Leave room at the end: if the CM comes too late in an attempt to finish the round, extend the attempt, or take over the timing and range from the next used block.
+- For the limit of failed rounds, count elapsed turns and not attempts (8.6).
+
+A long attempt costs energy: with stride 255 and 200 ms the receiver can be on for 51 s. A 40-bit RCTU counter wraps after 17.2 s, so intervals of this length need a longer time base than the timestamps of the radio [I: arithmetic].
+
+Its own block number keeps running during loss. A received CM always replaces it [S]; for the CM window see the recommendation below.
 
 **A CM where another message was expected.** The controlee looks for a CM only in the CM slot and during continuous listening. There it accepts any index of its session, also one that is lower than the last [S]. Elsewhere in the round [S]:
 
@@ -536,14 +570,54 @@ Its own block number keeps running during loss. A received CM always replaces it
 
 In both cases the CM is **not** used to synchronise, and the controlee waits for its next used block. So a controller that restarted with a new T0 is found again only when a CM happens to fall into the CM window, or after the loss described above, by continuous listening.
 
-Recommended: do the same [R]. If a faster restart is wanted, a CM in the MRM slot may be taken as a new start after its MIC is verified with crypto index 0 and slot = 0 follows from its index. This is safe for a peer, but with static STS a recorded CM passes the MIC check at any time, so an attacker can move the controlee's timing by replay. The same risk exists in the CM window [I].
+Recommended in these slots: do the same [R].
+
+**A CM in the CM window with an unexpected block number.** The studied controlee accepts it and takes over its block number and timing [S]. While the controller keeps running this never happens: the index follows from the time, also after skipped turns or a changed stride, so a CM that fits the controlee's timing also has the block number that the controlee expects [I]. Another number means one of two things, which a single CM with static STS cannot tell apart [I]:
+
+- A **replay**. A recorded CM passes the MIC check in every round. If the controlee accepts it, its timing and block number are moved and it loses the true controller.
+- A **restarted controller**, which counts from block 0 again.
+
+Recommended [R]: a synchronised controlee accepts a CM only if block = expected block, round = expected round (0 without hopping) and slot = 0. Otherwise it does not answer, keeps its timing, goes on listening until the window closes, and counts the turn as missed if no right CM comes. This is compatible: a running controller always fulfils the condition, and a restarted one sees only missing answers for a while [I]. The unexpected CM must not reset the count of missed turns. A restarted controller is then found after the 4th missed turn by listening, where any block number is accepted.
+
+This can take long with a long stride: 4 turns of 51.2 s. If that matters, remember the unexpected CM as a candidate, and change to it when a second CM comes that fits it: right MIC, a block number higher by a multiple of its stride + 1, at the time that belongs to it, while no CM of the old grid has come since. An alternative is to restart the controlee's session together with the controller's.
+
+Limits of this protection [I]:
+
+- While listening, a replay is accepted as easily as a restart. Refusing block numbers below the last one would stop old recordings but also a restarted controller. Leave this choice to the application.
+- With static STS the root key is a public constant, and the session ID is sent in clear. Whoever knows or guesses the other session parameters can make valid CMs. The check above helps against mistakes and simple replays, not against such an attacker. Provisioned STS is better, since the crypto index of a CM is then its running index.
 
 ### 8.6 End of the session [S]
 
-- Local limits (maximum failed rounds, maximum measurements) are local decisions of each side and are not announced, except as follows.
 - **In-band stop**: the controller ends ranging with a last CM that has only a stop entry for the controlee and no slot entries (N = 1). It is sent once. The round has nothing else. The controlee stops after it and does not answer. A stop CM is not repeated, so a controlee that misses it needs its own limit on failed rounds.
+- In-band stop is used when the controller is told to stop, and when it reaches its limit of measurements. It is **not** used when it reaches its limit of failed rounds, see the table.
 - In one-to-many the controller may stop some controlees with stop entries behind the normal slot entries.
 - A controlee that wants to stop just stops answering.
+
+**Which limit is announced**
+
+| Limit reached at the end of a round | Controller | Controlee |
+|---|---|---|
+| Consecutive failed rounds | ends at once, **no** stop CM. The peer learns nothing | ends at once, silent |
+| Number of measurements | sends a stop CM to all controlees in its next used block, then ends. So with limit n there are n rounds and then the stop CM | ends at once, silent |
+
+If the radio is busy in the turn of the stop CM, the session may end without a stop CM [S]. A new controller may also send a stop CM after its limit of failed rounds: a controlee treats it like any other [R].
+
+**What counts as a failed round** [S][choice]
+
+- For the controlee: any failure listed in 10.2. For the controller: a failure with *any* of its controlees. One round without a failure sets the count to 0. A missing ToF is not a failure.
+- **Listening**: an attempt without a CM counts as one failed round. This is the same before the first CM ever and after a loss. With limit n, a controlee that never hears its controller therefore ends after n attempts, about n × (block + slot). With a non-zero initiation time it seems to be one more [I].
+- **Own radio busy**: a turn that was missed because the radio was used for something else counts as a failed round, on both sides. Several missed turns count one each. The loss rule of 8.5 includes them too, since it goes by block numbers.
+- The limit is tested only at the end of a round or when missed turns are recorded. Default 0: never.
+
+Recommended [R], all local and invisible to the peer except as an early end:
+
+- Count one failure per *turn*, that is per (stride + 1) × block duration without a CM, and not per attempt, when attempts have another length.
+- Before the first CM: either count the same way, or have a separate time limit for the first contact. The second is clearer, because the controlee may be started long before the controller.
+- Busy turns: count them. The peer sees them as failures anyway, and its limit goes on. If a device is often busy, set a higher limit.
+
+**What counts as a measurement** [S][choice]. Every round that was run, whatever its result: failed ones, rounds without a ToF in the RRRM and rounds without a result report. On the controlee also each listening attempt without a CM. Only turns missed because of a busy radio do not count. The number is thus one of rounds and not of distances.
+
+Recommended [R]: the controller counts the rounds in which it sent a CM, as above. The controlee does not count listening, and best has no such limit: it ends with the stop CM. If a limit for successful distances is wanted, make it a separate one under its own name. The peer cannot tell the difference.
 
 ### 8.7 What a slot must be long enough for
 
@@ -873,15 +947,16 @@ The FiRa specifications were not read. "May differ" below means that there is a 
 5. No test vector exists for the MRM, the RRRM or the SS-TWR forms.
 6. Peers with a newer FiRa version may send other bits or longer messages. The studied reader ignores reserved bits of the CM and extra bytes, but demands exact frame control and security control values and a 19-byte header IE.
 7. The studied implementation accepts CMs only with short addresses. Peers with 8-byte addresses are not covered.
-8. In-band termination: only one stop CM is sent here, though a parameter for a number of attempts exists. A phone may repeat it.
+8. In-band termination: only one stop CM is sent here, though a parameter for a number of attempts exists. A phone may repeat it. What FiRa counts as a measurement or a failed round (8.6) was not found either.
 9. The 2 µs send offset, the 100 ppm window, the 30 ppm loss rule and the 60 % STS limit are choices here. What tolerance a certified peer demands of the send time was not found, beyond the 0 to 10 µs target in 8.1.
 10. STS configuration 3 for provisioned STS puts 03 in byte 1 of the digest input when set by number, while the provisioned vector has 01 there. Not relevant for static STS.
 11. Payload key after a key rotation (10.3): probably a defect.
 12. DS-TWR and SS-TWR numbers 2 and 1 are for deferred mode. Public Android code agrees for DS-TWR by name [P]. Non-deferred modes are not supported.
 13. The FCS algorithm and STS generation from key and V are done by the radio. They are standard 802.15.4 and 802.15.4z functions and were not tested here.
 14. Nothing here was tested on air.
-15. Behaviour of a phone or another certified peer in the cases marked [R] is not known: unusual CMs (7.1), a duplicate address (7.2), bit 4 (7.4), index wrap and leftover slots (8.5). FiRa may have rules for them.
+15. Behaviour of a phone or another certified peer in the cases marked [R] is not known: unusual CMs (7.1), a duplicate address (7.2), bit 4 (7.4), index wrap, leftover slots and unexpected block numbers (8.5). FiRa may have rules for them.
 16. A FiRa minimum for the slot duration, or a list of allowed durations, was not found (2.2, 8.7).
+17. The ±20 ppm per clock in 8.3 and 8.5 is an assumption for the examples. The tolerance that FiRa allows was not checked.
 
 ## 13. Public material used
 

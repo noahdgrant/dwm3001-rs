@@ -2,20 +2,12 @@ use core::fmt;
 
 use crate::frame::{self, Envelope, Frame, Kind};
 use crate::keys::Keys;
-use crate::message::{self, Action};
-use crate::{
-    Control, Intervals, Params, ParamsError, RadioSettings, RangingResult, ReadError, Report,
-    Round, Schedule, Sts, TimeOfFlight,
-};
+use crate::message::{self, Action, Control, Report, Round, Schedule};
+use crate::ranging::Intervals;
+use crate::{Params, ParamsError, RadioSettings, RangingResult, ReadError, Sts, TimeOfFlight};
 
-/// The keys of a session, and its messages.
-///
-/// Both devices create the same one. It holds no state: it does not know the time or
-/// what was sent before.
-///
-/// All frames are without the FCS, which the radio adds and checks. Reading a frame
-/// checks that it is authentic before anything in it is used or returned. Any bytes
-/// are fine as input.
+/// The keys of a session. Both devices create the same one, and then a
+/// [`Controller`](crate::Controller) or a [`Controlee`](crate::Controlee) from it.
 ///
 /// `Debug` and `defmt` do not show the keys.
 #[derive(Clone)]
@@ -62,27 +54,25 @@ impl Session {
 
     /// Key and V for the ranging frame in this slot of a round. They are the same in
     /// every round.
-    pub fn sts(&self, slot: u8) -> Sts {
+    pub(crate) fn sts(&self, slot: u8) -> Sts {
         self.keys.sts(&self.params, slot)
     }
 
-    /// For the controller: the slots of the round in this block. Blocks count from
-    /// the start of the session.
-    pub fn schedule(&self, block: u32) -> Schedule {
+    /// The controller's plan for the round in this block.
+    pub(crate) fn schedule(&self, block: u32) -> Schedule {
         Schedule::new(block, self.params.result_report)
     }
 
-    /// For the controller: the control message, for slot 0.
-    pub fn write_control(&self, schedule: &Schedule) -> Frame {
+    /// The control message, for slot 0.
+    pub(crate) fn write_control(&self, schedule: &Schedule) -> Frame {
         let index = self.index(schedule.round(), 0);
         self.envelope(Kind::Control, 0).write(index, |frame| {
             schedule.write(self.params.block_stride, self.params.addresses, frame);
         })
     }
 
-    /// For the controller: a control message that ends the session, for slot 0 of this
-    /// block. Nothing else follows in the round.
-    pub fn write_stop(&self, block: u32) -> Frame {
+    /// A control message that ends the session, for slot 0 of this block.
+    pub(crate) fn write_stop(&self, block: u32) -> Frame {
         let index = self.index(Round { block, number: 0 }, 0);
         self.envelope(Kind::Control, 0).write(index, |frame| {
             message::write_stop(
@@ -93,11 +83,8 @@ impl Session {
         })
     }
 
-    /// For the controlee: reads a control message. It says itself which round it is
-    /// for.
-    ///
-    /// With static STS, anyone can record a control message and send it again later.
-    pub fn read_control(&self, frame: &[u8]) -> Result<Control, ReadError> {
+    /// Reads a control message. It says itself which round it is for.
+    pub(crate) fn read_control(&self, frame: &[u8]) -> Result<Control, ReadError> {
         let mut buffer = frame::buffer();
         let envelope = self.envelope(Kind::Control, 0);
         let (index, body) = envelope.read(frame, None, &mut buffer)?;
@@ -111,9 +98,8 @@ impl Session {
         })
     }
 
-    /// For the controller: the measurement report, for
-    /// [`report_slot`](Schedule::report_slot).
-    pub fn write_report(&self, schedule: &Schedule, controller: Intervals) -> Frame {
+    /// The measurement report.
+    pub(crate) fn write_report(&self, schedule: &Schedule, controller: Intervals) -> Frame {
         let slot = schedule.report_slot();
         let index = self.index(schedule.round(), slot);
         self.envelope(Kind::Report, slot).write(index, |frame| {
@@ -121,8 +107,12 @@ impl Session {
         })
     }
 
-    /// For the controlee: reads the measurement report of this round.
-    pub fn read_report(&self, schedule: &Schedule, frame: &[u8]) -> Result<Report, ReadError> {
+    /// Reads the measurement report of this round.
+    pub(crate) fn read_report(
+        &self,
+        schedule: &Schedule,
+        frame: &[u8],
+    ) -> Result<Report, ReadError> {
         let slot = schedule.report_slot();
         let index = self.index(schedule.round(), slot);
         let mut buffer = frame::buffer();
@@ -131,25 +121,20 @@ impl Session {
         Report::read(body, self.params.addresses.controlee)
     }
 
-    /// For the controlee: the result report, for
-    /// [`result_slot`](Schedule::result_slot). `None` if there is no such slot.
-    ///
-    /// Without a time of flight, it says that there is no result. A negative time of
-    /// flight is sent as zero.
-    pub fn write_result(&self, schedule: &Schedule, time: Option<TimeOfFlight>) -> Option<Frame> {
-        let slot = schedule.result_slot()?;
+    /// The result report, for the result slot of the schedule.
+    pub(crate) fn write_result(&self, schedule: &Schedule, slot: u8, time: TimeOfFlight) -> Frame {
         let index = self.index(schedule.round(), slot);
-        let envelope = self.envelope(Kind::Result, slot);
-        Some(envelope.write(index, |frame| message::write_result(time, frame)))
+        self.envelope(Kind::Result, slot)
+            .write(index, |frame| message::write_result(time, frame))
     }
 
-    /// For the controller: reads the result report of this round.
-    pub fn read_result(
+    /// Reads the result report of this round.
+    pub(crate) fn read_result(
         &self,
         schedule: &Schedule,
+        slot: u8,
         frame: &[u8],
     ) -> Result<RangingResult, ReadError> {
-        let slot = schedule.result_slot().ok_or(ReadError::NotScheduled)?;
         let index = self.index(schedule.round(), slot);
         let mut buffer = frame::buffer();
         let envelope = self.envelope(Kind::Result, slot);
@@ -186,6 +171,12 @@ impl Session {
             .wrapping_add(block)
             .wrapping_add(number)
             .wrapping_add(slot.into())
+    }
+
+    /// Whether the STS index does not wrap before the end of this block.
+    pub(crate) fn has_index(&self, block: u32) -> bool {
+        let slots = (u64::from(block) + 1) * u64::from(self.slots_per_block);
+        u64::from(self.keys.initial_index) + slots <= 1 << 32
     }
 
     /// The round that starts at this running STS index. This is right for the first

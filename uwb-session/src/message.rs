@@ -3,7 +3,8 @@
 use core::f32::consts::PI;
 
 use crate::frame::Frame;
-use crate::{Addresses, Intervals, ReadError, TimeOfFlight};
+use crate::ranging::Intervals;
+use crate::{Addresses, ReadError, TimeOfFlight};
 
 /// Message types of the ranging frames, in a control message. The other types are
 /// those of [`Kind`](crate::frame::Kind).
@@ -39,20 +40,19 @@ const NEGATIVE_TIME_OF_FLIGHT: u8 = 1 << 4;
 /// The controller uses round 0 of a block. A [`Control`] message can tell of another
 /// one, if the controller hops.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct Round {
+pub(crate) struct Round {
     pub(crate) block: u32,
     pub(crate) number: u32,
 }
 
 impl Round {
     /// The block, counted from the start of the session.
-    pub const fn block(self) -> u32 {
+    pub(crate) const fn block(self) -> u32 {
         self.block
     }
 
     /// The round in the block.
-    pub const fn number(self) -> u32 {
+    pub(crate) const fn number(self) -> u32 {
         self.number
     }
 }
@@ -60,11 +60,8 @@ impl Round {
 /// Which slot of a round each frame is in.
 ///
 /// Slots count from the start of the round. The control message is always in slot 0.
-/// The controller gets this from [`Session::schedule`](crate::Session::schedule), the
-/// controlee from [`Session::read_control`](crate::Session::read_control).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct Schedule {
+pub(crate) struct Schedule {
     round: Round,
     initiation: u8,
     response: u8,
@@ -86,35 +83,35 @@ impl Schedule {
     }
 
     /// The round.
-    pub const fn round(&self) -> Round {
+    pub(crate) const fn round(&self) -> Round {
         self.round
     }
 
     /// The slot of the ranging initiation, the first ranging frame. The controller
     /// sends it.
-    pub const fn initiation_slot(&self) -> u8 {
+    pub(crate) const fn initiation_slot(&self) -> u8 {
         self.initiation
     }
 
     /// The slot of the ranging response, the second ranging frame. The controlee
     /// sends it.
-    pub const fn response_slot(&self) -> u8 {
+    pub(crate) const fn response_slot(&self) -> u8 {
         self.response
     }
 
     /// The slot of the ranging final, the third ranging frame. The controller sends
     /// it.
-    pub const fn final_slot(&self) -> u8 {
+    pub(crate) const fn final_slot(&self) -> u8 {
         self.last
     }
 
     /// The slot of the measurement report. The controller sends it.
-    pub const fn report_slot(&self) -> u8 {
+    pub(crate) const fn report_slot(&self) -> u8 {
         self.report
     }
 
     /// The slot of the result report. The controlee sends it, unless this is `None`.
-    pub const fn result_slot(&self) -> Option<u8> {
+    pub(crate) const fn result_slot(&self) -> Option<u8> {
         self.result
     }
 
@@ -152,21 +149,18 @@ pub(crate) fn write_stop(stride: u8, controlee: u16, frame: &mut Frame) {
 
 /// A control message, which starts a round.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-#[non_exhaustive]
-pub struct Control {
+pub(crate) struct Control {
     /// The round that it starts.
-    pub round: Round,
+    pub(crate) round: Round,
     /// How many blocks the controller skips after this one.
-    pub stride: u8,
+    pub(crate) stride: u8,
     /// What the controlee has to do.
-    pub action: Action,
+    pub(crate) action: Action,
 }
 
 /// What a control message asks a controlee to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum Action {
+pub(crate) enum Action {
     /// Take part in this round.
     Range(Schedule),
     /// Leave the session. Do not answer.
@@ -262,15 +256,12 @@ impl Action {
 
 /// A measurement report, with the times of the controller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-#[non_exhaustive]
-pub struct Report {
+pub(crate) struct Report {
     /// The times of the controller, for [`time_of_flight`](crate::time_of_flight).
-    pub controller: Intervals,
-    /// Whether the controller changes the round from block to block. This crate does
-    /// not support that: listen all the time for the next control message, and take
-    /// the round from there.
-    pub hopping: bool,
+    pub(crate) controller: Intervals,
+    /// Whether the controller changes the round from block to block. The controlee then
+    /// has to search for every control message.
+    pub(crate) hopping: bool,
 }
 
 /// Writes a measurement report for one controlee.
@@ -345,11 +336,8 @@ pub struct Angle {
     pub merit: Option<u8>,
 }
 
-/// Writes a result report with the time of flight, if there is one.
-pub(crate) fn write_result(time: Option<TimeOfFlight>, frame: &mut Frame) {
-    let Some(time) = time else {
-        return frame.push(&[0]);
-    };
+/// Writes a result report with the time of flight.
+pub(crate) fn write_result(time: TimeOfFlight, frame: &mut Frame) {
     // Zero for a negative one. The field for those may be an extension that not
     // everyone knows.
     let time = u32::try_from(time.rctu()).unwrap_or(0);
