@@ -447,6 +447,34 @@ fn nothing_works_before_init() {
 }
 
 #[test]
+fn reads_and_writes_any_register() {
+    let (chip, mut radio) = ready_radio(Config::default());
+    let mut id = [0; 4];
+    block_on(radio.read_register(0x00, 0x00, &mut id)).unwrap();
+    assert_eq!(id, 0xdeca_0302_u32.to_le_bytes());
+
+    let data: Vec<u8> = (1..=40).collect();
+    block_on(radio.write_register(0x1f, 0x7f, &data)).unwrap();
+    assert_eq!(chip.0.borrow().get((0x1f, 0x7f), 40), data);
+    let mut read = [0; 40];
+    block_on(radio.read_register(0x1f, 0x7f, &mut read)).unwrap();
+    assert_eq!(read[..], data);
+
+    block_on(radio.sleep()).unwrap();
+    let result = block_on(radio.read_register(0x00, 0x00, &mut id));
+    assert_eq!(result, Err(Error::NotRunning));
+    let result = block_on(radio.write_register(0x00, 0x00, &id));
+    assert_eq!(result, Err(Error::NotRunning));
+}
+
+#[test]
+#[should_panic(expected = "the offset is too high")]
+fn a_register_offset_has_a_limit() {
+    let (_, mut radio) = ready_radio(Config::default());
+    let _ = block_on(radio.read_register(0x00, 0x80, &mut [0; 4]));
+}
+
+#[test]
 fn transmit_sends_the_payload_and_returns_the_time() {
     let (chip, mut radio) = ready_radio(Config::default());
     chip.air(Air::Events(1 << 7));
