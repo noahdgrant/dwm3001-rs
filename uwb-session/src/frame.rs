@@ -3,22 +3,15 @@
 use core::fmt;
 use core::ops::Deref;
 
-use aes::Aes128;
-use ccm::aead::AeadInOut;
-use ccm::consts::{U8, U13};
-use ccm::{Ccm, KeyInit};
-
-use crate::ReadError;
-
-/// AES-CCM* with a 64-bit tag, security level 6 of 802.15.4.
-type Cipher = Ccm<Aes128, U8, U13>;
+use crate::cipher::{Cipher, TAG_LENGTH};
+use crate::{Aes128, ReadError};
 
 /// The longest frame, without the FCS.
 const MAX_LENGTH: usize = 125;
-const TAG_LENGTH: usize = 8;
 /// A data frame with security and IEs, with a short destination address, and without
 /// sequence number and source address.
 const FRAME_CONTROL: [u8; 2] = 0x2b49_u16.to_le_bytes();
+/// AES-CCM* with a 64-bit tag.
 const SECURITY_LEVEL: u8 = 6;
 /// The security level, without frame counter and key identifier.
 const SECURITY_CONTROL: u8 = 1 << 5 | SECURITY_LEVEL;
@@ -79,8 +72,7 @@ pub(crate) enum Kind {
 }
 
 /// What identifies a frame, on both sides.
-pub(crate) struct Envelope<'a> {
-    pub(crate) key: &'a [u8; 16],
+pub(crate) struct Envelope {
     pub(crate) session_id: u32,
     pub(crate) kind: Kind,
     pub(crate) sender: u16,
@@ -89,7 +81,7 @@ pub(crate) struct Envelope<'a> {
     pub(crate) slot: u8,
 }
 
-impl Envelope<'_> {
+impl Envelope {
     /// Static STS uses the slot in the round as the counter, so nonces repeat in
     /// every round. The protocol demands that.
     fn nonce(&self) -> [u8; 13] {
@@ -101,7 +93,12 @@ impl Envelope<'_> {
     }
 
     /// Writes a frame. `body` pushes what comes after the message type.
-    pub(crate) fn write(&self, index: u32, body: impl FnOnce(&mut Frame)) -> Frame {
+    pub(crate) fn write(
+        &self,
+        cipher: &mut Cipher<'_, impl Aes128>,
+        index: u32,
+        body: impl FnOnce(&mut Frame),
+    ) -> Frame {
         let mut frame = Frame {
             bytes: [0; MAX_LENGTH],
             length: 0,
@@ -128,9 +125,7 @@ impl Envelope<'_> {
 
         let (header, rest) = frame.bytes.split_at_mut(HEADER_LENGTH);
         let payload = &mut rest[..frame.length - HEADER_LENGTH];
-        let tag = Cipher::new(self.key.into())
-            .encrypt_inout_detached(&self.nonce().into(), header, payload.into())
-            .expect("a frame is shorter than what the cipher can take");
+        let tag = cipher.ccm_encrypt(&self.nonce(), header, payload);
         frame.push(&tag);
         frame
     }
@@ -142,9 +137,10 @@ impl Envelope<'_> {
     /// this function before the tag was checked.
     pub(crate) fn read<'b>(
         &self,
+        cipher: &mut Cipher<'_, impl Aes128>,
         frame: &[u8],
         index: Option<u32>,
-        buffer: &'b mut [u8; MAX_LENGTH],
+        buffer: &'b mut Buffer,
     ) -> Result<(u32, &'b [u8]), ReadError> {
         if frame.len() > MAX_LENGTH {
             return Err(ReadError::NotAFrame);
@@ -162,14 +158,9 @@ impl Envelope<'_> {
 
         let payload = &mut buffer[..header.encrypted.len()];
         payload.copy_from_slice(header.encrypted);
-        Cipher::new(self.key.into())
-            .decrypt_inout_detached(
-                &self.nonce().into(),
-                header.authenticated,
-                (&mut *payload).into(),
-                header.tag.into(),
-            )
-            .map_err(|_| ReadError::NotAuthentic)?;
+        if !cipher.ccm_decrypt(&self.nonce(), header.authenticated, payload, header.tag) {
+            return Err(ReadError::NotAuthentic);
+        }
         Ok((header.index, find_message(payload, self.kind)?))
     }
 }
@@ -277,7 +268,9 @@ fn take_u16(bytes: &[u8]) -> Option<(u16, &[u8])> {
     Some((u16::from_le_bytes(bytes), rest))
 }
 
-/// A buffer for [`Envelope::read`].
-pub(crate) const fn buffer() -> [u8; MAX_LENGTH] {
+/// What [`Envelope::read`] decrypts into.
+pub(crate) type Buffer = [u8; MAX_LENGTH];
+
+pub(crate) const fn buffer() -> Buffer {
     [0; MAX_LENGTH]
 }

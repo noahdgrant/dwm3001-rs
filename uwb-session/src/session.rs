@@ -1,23 +1,31 @@
 use core::fmt;
 
-use crate::frame::{self, Envelope, Frame, Kind};
+use crate::cipher::Cipher;
+use crate::frame::{self, Buffer, Envelope, Frame, Kind};
 use crate::keys::Keys;
 use crate::message::{self, Action, Control, Report, Round, Schedule};
 use crate::ranging::Intervals;
-use crate::{Params, ParamsError, RadioSettings, RangingResult, ReadError, Sts, TimeOfFlight};
+use crate::{
+    Aes128, Params, ParamsError, RadioSettings, RangingResult, ReadError, SoftwareAes, Sts,
+    TimeOfFlight,
+};
 
 /// The keys of a session. Both devices create the same one, and then a
 /// [`Controller`](crate::Controller) or a [`Controlee`](crate::Controlee) from it.
 ///
+/// `A` does the AES-128 for it. By default that is software, which takes long on a
+/// microcontroller.
+///
 /// `Debug` and `defmt` do not show the keys.
 #[derive(Clone)]
-pub struct Session {
+pub struct Session<A = SoftwareAes> {
     params: Params,
     slots_per_block: u32,
     keys: Keys,
+    aes: A,
 }
 
-impl fmt::Debug for Session {
+impl<A> fmt::Debug for Session<A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Session")
             .field("params", &self.params)
@@ -26,19 +34,28 @@ impl fmt::Debug for Session {
 }
 
 #[cfg(feature = "defmt")]
-impl defmt::Format for Session {
+impl<A> defmt::Format for Session<A> {
     fn format(&self, f: defmt::Formatter<'_>) {
         defmt::write!(f, "Session {{ params: {}, .. }}", self.params);
     }
 }
 
 impl Session {
-    /// Checks the parameters and derives the keys.
+    /// Checks the parameters and derives the keys, with AES in software.
     pub fn new(params: Params) -> Result<Self, ParamsError> {
+        Self::with_aes(params, SoftwareAes::default())
+    }
+}
+
+impl<A: Aes128> Session<A> {
+    /// Like [`new`](Session::new), but the session does all its AES with this. That can
+    /// also be a `&mut` of something that you need again after the session.
+    pub fn with_aes(params: Params, mut aes: A) -> Result<Self, ParamsError> {
         Ok(Self {
             slots_per_block: params.slots_per_block()?,
-            keys: Keys::new(&params),
+            keys: Keys::new(&params, &mut aes),
             params,
+            aes,
         })
     }
 
@@ -64,30 +81,35 @@ impl Session {
     }
 
     /// The control message, for slot 0.
-    pub(crate) fn write_control(&self, schedule: &Schedule) -> Frame {
+    pub(crate) fn write_control(&mut self, schedule: &Schedule) -> Frame {
         let index = self.index(schedule.round(), 0);
-        self.envelope(Kind::Control, 0).write(index, |frame| {
-            schedule.write(self.params.block_stride, self.params.addresses, frame);
+        let Params {
+            block_stride,
+            addresses,
+            ..
+        } = self.params;
+        self.write(Kind::Control, 0, index, |frame| {
+            schedule.write(block_stride, addresses, frame);
         })
     }
 
     /// A control message that ends the session, for slot 0 of this block.
-    pub(crate) fn write_stop(&self, block: u32) -> Frame {
+    pub(crate) fn write_stop(&mut self, block: u32) -> Frame {
         let index = self.index(Round { block, number: 0 }, 0);
-        self.envelope(Kind::Control, 0).write(index, |frame| {
-            message::write_stop(
-                self.params.block_stride,
-                self.params.addresses.controlee,
-                frame,
-            );
+        let Params {
+            block_stride,
+            addresses,
+            ..
+        } = self.params;
+        self.write(Kind::Control, 0, index, |frame| {
+            message::write_stop(block_stride, addresses.controlee, frame);
         })
     }
 
     /// Reads a control message. It says itself which round it is for.
-    pub(crate) fn read_control(&self, frame: &[u8]) -> Result<Control, ReadError> {
+    pub(crate) fn read_control(&mut self, frame: &[u8]) -> Result<Control, ReadError> {
         let mut buffer = frame::buffer();
-        let envelope = self.envelope(Kind::Control, 0);
-        let (index, body) = envelope.read(frame, None, &mut buffer)?;
+        let (index, body) = self.read(Kind::Control, 0, frame, None, &mut buffer)?;
         let round = self.round_from(index).ok_or(ReadError::WrongIndex)?;
         let controlee = self.params.addresses.controlee;
         let (stride, action) = Action::read(body, round, controlee, self.params.slots_per_round)?;
@@ -99,58 +121,86 @@ impl Session {
     }
 
     /// The measurement report.
-    pub(crate) fn write_report(&self, schedule: &Schedule, controller: Intervals) -> Frame {
+    pub(crate) fn write_report(&mut self, schedule: &Schedule, controller: Intervals) -> Frame {
         let slot = schedule.report_slot();
         let index = self.index(schedule.round(), slot);
-        self.envelope(Kind::Report, slot).write(index, |frame| {
-            message::write_report(controller, self.params.addresses.controlee, frame);
+        let controlee = self.params.addresses.controlee;
+        self.write(Kind::Report, slot, index, |frame| {
+            message::write_report(controller, controlee, frame);
         })
     }
 
     /// Reads the measurement report of this round.
     pub(crate) fn read_report(
-        &self,
+        &mut self,
         schedule: &Schedule,
         frame: &[u8],
     ) -> Result<Report, ReadError> {
         let slot = schedule.report_slot();
         let index = self.index(schedule.round(), slot);
         let mut buffer = frame::buffer();
-        let envelope = self.envelope(Kind::Report, slot);
-        let (_, body) = envelope.read(frame, Some(index), &mut buffer)?;
+        let (_, body) = self.read(Kind::Report, slot, frame, Some(index), &mut buffer)?;
         Report::read(body, self.params.addresses.controlee)
     }
 
     /// The result report, for the result slot of the schedule.
-    pub(crate) fn write_result(&self, schedule: &Schedule, slot: u8, time: TimeOfFlight) -> Frame {
+    pub(crate) fn write_result(
+        &mut self,
+        schedule: &Schedule,
+        slot: u8,
+        time: TimeOfFlight,
+    ) -> Frame {
         let index = self.index(schedule.round(), slot);
-        self.envelope(Kind::Result, slot)
-            .write(index, |frame| message::write_result(time, frame))
+        self.write(Kind::Result, slot, index, |frame| {
+            message::write_result(time, frame);
+        })
     }
 
     /// Reads the result report of this round.
     pub(crate) fn read_result(
-        &self,
+        &mut self,
         schedule: &Schedule,
         slot: u8,
         frame: &[u8],
     ) -> Result<RangingResult, ReadError> {
         let index = self.index(schedule.round(), slot);
         let mut buffer = frame::buffer();
-        let envelope = self.envelope(Kind::Result, slot);
-        let (_, body) = envelope.read(frame, Some(index), &mut buffer)?;
+        let (_, body) = self.read(Kind::Result, slot, frame, Some(index), &mut buffer)?;
         RangingResult::read(body)
     }
 
+    fn write(&mut self, kind: Kind, slot: u8, index: u32, body: impl FnOnce(&mut Frame)) -> Frame {
+        let envelope = self.envelope(kind, slot);
+        envelope.write(&mut self.cipher(), index, body)
+    }
+
+    fn read<'b>(
+        &mut self,
+        kind: Kind,
+        slot: u8,
+        frame: &[u8],
+        index: Option<u32>,
+        buffer: &'b mut Buffer,
+    ) -> Result<(u32, &'b [u8]), ReadError> {
+        let envelope = self.envelope(kind, slot);
+        envelope.read(&mut self.cipher(), frame, index, buffer)
+    }
+
+    fn cipher(&mut self) -> Cipher<'_, A> {
+        Cipher {
+            aes: &mut self.aes,
+            key: &self.keys.payload_key,
+        }
+    }
+
     /// The kind of message decides who sends it, and so the nonce.
-    fn envelope(&self, kind: Kind, slot: u8) -> Envelope<'_> {
+    fn envelope(&self, kind: Kind, slot: u8) -> Envelope {
         let addresses = self.params.addresses;
         let (sender, receiver) = match kind {
             Kind::Control | Kind::Report => (addresses.controller, addresses.controlee),
             Kind::Result => (addresses.controlee, addresses.controller),
         };
         Envelope {
-            key: &self.keys.payload_key,
             session_id: self.params.session_id,
             kind,
             sender,

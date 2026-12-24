@@ -78,7 +78,11 @@ impl Machine {
                 assert_eq!(machine.step(), step);
                 step
             }
-            Self::Controlee(machine) => machine.step(),
+            Self::Controlee(machine) => {
+                let step = machine.step();
+                assert_eq!(machine.step(), step);
+                step
+            }
         }
     }
 
@@ -786,7 +790,7 @@ fn inject(world: &mut World, start: Time, bytes: &[u8]) {
 
 #[test]
 fn forged_control_messages_change_nothing() {
-    let session = Session::new(round_params()).unwrap();
+    let mut session = Session::new(round_params()).unwrap();
     let mut forged = session.write_control(&session.schedule(1000)).to_vec();
     forged[40] ^= 1;
 
@@ -817,7 +821,7 @@ fn a_wide_window_goes_on_after_a_wrong_frame() {
         block_stride: 99,
         ..round_params()
     };
-    let session = Session::new(params).unwrap();
+    let mut session = Session::new(params).unwrap();
     let mut forged = session.write_control(&session.schedule(100)).to_vec();
     forged[40] ^= 1;
     let recorded = session.write_control(&session.schedule(0));
@@ -840,7 +844,7 @@ fn a_wide_window_goes_on_after_a_wrong_frame() {
 /// survive it.
 #[test]
 fn the_session_survives_replayed_control_messages() {
-    let session = Session::new(round_params()).unwrap();
+    let mut session = Session::new(round_params()).unwrap();
     let recorded = session.write_control(&session.schedule(1000));
 
     // Just before the real one: that round is lost, and nothing else.
@@ -1001,7 +1005,7 @@ fn the_controller_stops_before_the_index_wraps() {
         block_ms: 5_368_710,
         ..round_params()
     };
-    let session = Session::new(params).unwrap();
+    let mut session = Session::new(params).unwrap();
     let start = FrameStart(Instant::from_rctu(0));
     let mut controller = Controller::new(session.clone(), Limits::default(), start);
     let mut controls = 0;

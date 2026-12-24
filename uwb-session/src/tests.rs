@@ -2,10 +2,11 @@
 
 extern crate std;
 
+use core::cell::Cell;
 use std::format;
 use std::vec::Vec;
 
-use aes::Aes128;
+use aes::cipher::BlockCipherEncrypt;
 use ccm::aead::AeadInOut;
 use ccm::consts::{U8, U13};
 use ccm::{Ccm, KeyInit};
@@ -123,7 +124,7 @@ fn seal(key: &str, sender: u16, slot: u8, header: &[u8], payload: &[u8]) -> Vec<
     let [s0, s1] = sender.to_be_bytes();
     let nonce = [0, 0, 0, 0, 0, 0, s0, s1, 0, 0, 0, slot, 6];
     let mut encrypted = payload.to_vec();
-    let tag = Ccm::<Aes128, U8, U13>::new(&key.into())
+    let tag = Ccm::<aes::Aes128, U8, U13>::new(&key.into())
         .encrypt_inout_detached(&nonce.into(), header, encrypted.as_mut_slice().into())
         .unwrap();
     [header, &encrypted, &tag].concat()
@@ -165,13 +166,13 @@ pub(crate) fn report_with_body(index: u32, body: &str) -> Vec<u8> {
 /// Reads a measurement report with this body, after the message type.
 fn read_report_body(body: &str) -> Result<Report, ReadError> {
     let frame = seal(ROUND_KEY, 0x1234, 4, &hex(REPORT_HEADER), &payload(4, body));
-    let session = round_session();
+    let mut session = round_session();
     session.read_report(&session.schedule(5), &frame)
 }
 
 fn read_result_body(body: &str) -> Result<RangingResult, ReadError> {
     let frame = seal(ROUND_KEY, 0x5678, 5, &hex(RESULT_HEADER), &payload(5, body));
-    let session = round_session();
+    let mut session = round_session();
     session.read_result(&session.schedule(5), 5, &frame)
 }
 
@@ -216,8 +217,87 @@ impl Random {
     }
 }
 
+/// Like hardware: it keeps nothing, and cannot be copied.
+struct CountingAes<'a> {
+    blocks: &'a Cell<u32>,
+    /// How often the key was another one than before.
+    keys: &'a Cell<u32>,
+    key: [u8; 16],
+}
+
+impl Aes128 for CountingAes<'_> {
+    fn encrypt(&mut self, key: &[u8; 16], block: &mut [u8; 16]) {
+        self.blocks.set(self.blocks.get() + 1);
+        if *key != self.key {
+            self.key = *key;
+            self.keys.set(self.keys.get() + 1);
+        }
+        ::aes::Aes128::new(key.into()).encrypt_block(block.into());
+    }
+}
+
+/// How long a message takes depends on this, and there is little time in a round.
+#[test]
+fn messages_take_few_blocks() {
+    let (blocks, keys) = (Cell::new(0), Cell::new(0));
+    let aes = || CountingAes {
+        blocks: &blocks,
+        keys: &keys,
+        key: [0; 16],
+    };
+    let mut mine = aes();
+    let session = Session::with_aes(round_params(), &mut mine).unwrap();
+    assert_eq!((blocks.take(), keys.take()), (18, 2));
+    let start = FrameStart(Instant::from_rctu(0));
+    let mut controller = Controller::new(session, Limits::default(), start);
+    let session = Session::with_aes(round_params(), aes()).unwrap();
+    let mut controlee = Controlee::new(session, None);
+    blocks.set(0);
+    keys.set(0);
+
+    let rmarker = |slot: u64| Rmarker(Instant::from_rctu(slot * 127_795_200 + 5_000_000));
+    let mut data;
+    let mut used = Vec::new();
+    for slot in 0..6 {
+        let from_controller = !matches!(slot, 2 | 5);
+        let (sent, heard) = if from_controller {
+            (controller.step(), controlee.step())
+        } else {
+            (controlee.step(), controller.step())
+        };
+        let written = blocks.take();
+        let at = rmarker(slot);
+        let received = match (&sent, &heard) {
+            (Step::SendSts { .. }, Step::ReceiveSts { .. }) => Outcome::ReceivedSts { at },
+            (Step::Send { frame, .. }, Step::Receive { .. } | Step::Search { .. }) => {
+                data = frame.to_vec();
+                Outcome::Received { at, frame: &data }
+            }
+            steps => panic!("{steps:?}"),
+        };
+        let reports = if from_controller {
+            [
+                controller.report(Outcome::Sent { at }),
+                controlee.report(received),
+            ]
+        } else {
+            [
+                controlee.report(Outcome::Sent { at }),
+                controller.report(received),
+            ]
+        };
+        for report in reports.into_iter().flatten() {
+            assert!(report.result.is_ok(), "{report:?}");
+        }
+        used.push((written, blocks.take()));
+    }
+    assert_eq!(used, [(8, 8), (0, 0), (0, 0), (0, 0), (8, 8), (6, 6)]);
+    // Each loads the payload key once.
+    assert_eq!(keys.get(), 2);
+}
+
 /// Gives the bytes to every reader.
-fn read_all(session: &Session, frame: &[u8]) -> [Option<ReadError>; 3] {
+fn read_all(session: &mut Session, frame: &[u8]) -> [Option<ReadError>; 3] {
     let schedule = session.schedule(5);
     [
         session.read_control(frame).err(),
@@ -228,7 +308,7 @@ fn read_all(session: &Session, frame: &[u8]) -> [Option<ReadError>; 3] {
 
 #[test]
 fn control_message_matches_the_vector() {
-    let session = Session::new(vector_params()).unwrap();
+    let mut session = Session::new(vector_params()).unwrap();
     let header =
         hex("49 2b a2 aa 26 13 00 ff 18 5a 08 08 08 08 08 08 08 08 67 45 23 01 78 be 9b 0b 00 3f");
     let payload = hex(
@@ -264,8 +344,8 @@ fn control_message_matches_the_vector() {
 
 #[test]
 fn a_whole_round_matches_the_vectors() {
-    let controller = round_session();
-    let controlee = round_session();
+    let mut controller = round_session();
+    let mut controlee = round_session();
 
     let schedule = controller.schedule(5);
     let round = schedule.round();
@@ -321,7 +401,7 @@ fn a_whole_round_matches_the_vectors() {
 
 #[test]
 fn result_report_and_stride_are_the_controllers_choice() {
-    let controller = Session::new(Params {
+    let mut controller = Session::new(Params {
         block_stride: 255,
         result_report: false,
         slots_per_round: 5,
@@ -345,7 +425,7 @@ fn result_report_and_stride_are_the_controllers_choice() {
 
 #[test]
 fn a_negative_result_is_sent_as_zero() {
-    let session = round_session();
+    let mut session = round_session();
     let schedule = session.schedule(5);
     for (sent, received) in [(0, 0), (-3, 0), (i32::MAX, i32::MAX)] {
         let frame = session.write_result(&schedule, 5, TimeOfFlight::from_rctu(sent));
@@ -357,18 +437,17 @@ fn a_negative_result_is_sent_as_zero() {
 
 #[test]
 fn changed_frames_are_refused() {
-    let session = round_session();
+    let mut session = round_session();
     let schedule = session.schedule(5);
-    type Read<'a> = &'a dyn Fn(&[u8]) -> Option<ReadError>;
+    type Read<'a> = &'a dyn Fn(&mut Session, &[u8]) -> Option<ReadError>;
     let read: [(&str, Read); 4] = [
-        (CONTROL_FRAME, &|f| session.read_control(f).err()),
-        (STOP_FRAME, &|f| session.read_control(f).err()),
-        (REPORT_FRAME, &|f| session.read_report(&schedule, f).err()),
-        (RESULT_FRAME, &|f| {
-            session.read_result(&schedule, 5, f).err()
-        }),
+        (CONTROL_FRAME, &|s, f| s.read_control(f).err()),
+        (STOP_FRAME, &|s, f| s.read_control(f).err()),
+        (REPORT_FRAME, &|s, f| s.read_report(&schedule, f).err()),
+        (RESULT_FRAME, &|s, f| s.read_result(&schedule, 5, f).err()),
     ];
     for (frame, read) in read {
+        let mut read = |frame: &[u8]| read(&mut session, frame);
         let good = without_fcs(frame);
         assert_eq!(read(&good), None);
         for at in 0..good.len() {
@@ -393,7 +472,7 @@ fn changed_frames_are_refused() {
 
 #[test]
 fn frames_of_others_are_refused() {
-    let session = round_session();
+    let mut session = round_session();
     let schedule = session.schedule(5);
     let control = without_fcs(CONTROL_FRAME);
     let report = without_fcs(REPORT_FRAME);
@@ -411,19 +490,19 @@ fn frames_of_others_are_refused() {
 
     let mut params = round_params();
     params.session_id += 1;
-    let other = Session::new(params).unwrap();
+    let mut other = Session::new(params).unwrap();
     assert_eq!(other.read_control(&control), Err(ReadError::WrongSession));
     let mut params = round_params();
     params.addresses.controlee += 1;
-    let other = Session::new(params).unwrap();
+    let mut other = Session::new(params).unwrap();
     assert_eq!(other.read_control(&control), Err(ReadError::WrongAddress));
     let mut params = round_params();
     params.addresses.controller += 1;
-    let other = Session::new(params).unwrap();
+    let mut other = Session::new(params).unwrap();
     assert_eq!(other.read_control(&control), Err(ReadError::NotAuthentic));
     let mut params = round_params();
     params.preamble_code = PreambleCode::Code9;
-    let other = Session::new(params).unwrap();
+    let mut other = Session::new(params).unwrap();
     assert_eq!(other.read_control(&control), Err(ReadError::NotAuthentic));
 
     let mut header = hex(CONTROL_HEADER);
@@ -485,7 +564,9 @@ fn headers_follow_the_rules() {
 fn the_index_gives_the_round() {
     let session = round_session();
     let initial = 0x1496_1848_u32;
-    let read = |index: u32| {
+    let after = |block| session.index(session.schedule(block).round(), 0);
+    let mut session = session.clone();
+    let mut read = |index: u32| {
         let control = session.read_control(&standard_control(index))?;
         assert_eq!(session.index(control.round, 0), index);
         Ok((control.round.block(), control.round.number()))
@@ -504,8 +585,7 @@ fn the_index_gives_the_round() {
     // The index wraps, but the block goes on.
     let last = (u32::MAX - initial) / 100;
     assert_eq!(read(initial + last * 100), Ok((last, 0)));
-    let after = session.schedule(last + 1).round();
-    let index = session.index(after, 0);
+    let index = after(last + 1);
     assert!(index < initial);
     assert_eq!(read(index), Ok((last + 1, 0)));
     assert_eq!(read(index + 30), Ok((last + 1, 1)));
@@ -763,17 +843,17 @@ fn result_reports_follow_the_rules() {
 
 #[test]
 fn no_input_panics() {
-    let session = round_session();
+    let mut session = round_session();
     let mut random = Random(0x1234_5678_9abc_def1);
     for _ in 0..3_000 {
         // Nothing but noise, and noise after the start of a good frame.
         let noise = random.bytes(200);
-        assert!(read_all(&session, &noise).iter().all(Option::is_some));
+        assert!(read_all(&mut session, &noise).iter().all(Option::is_some));
         for start in [CONTROL_HEADER, REPORT_HEADER, RESULT_HEADER] {
             let start = hex(start);
             let keep = random.next() as usize % (start.len() + 1);
             let frame = [&start[..keep], &noise].concat();
-            assert!(read_all(&session, &frame).iter().all(Option::is_some));
+            assert!(read_all(&mut session, &frame).iter().all(Option::is_some));
         }
 
         // Authentic noise gets further. The results can be good or bad.
@@ -784,12 +864,18 @@ fn no_input_panics() {
             (5, 0x5678, 5, RESULT_HEADER),
         ] {
             let header = hex(header);
-            read_all(&session, &seal(ROUND_KEY, sender, slot, &header, &noise));
+            read_all(
+                &mut session,
+                &seal(ROUND_KEY, sender, slot, &header, &noise),
+            );
             if noise.len() >= 6 {
                 let length = 0x9000 + noise.len() as u16 - 2;
                 noise[..2].copy_from_slice(&length.to_le_bytes());
                 noise[2..6].copy_from_slice(&[0xff, 0x18, 0x5a, kind]);
-                read_all(&session, &seal(ROUND_KEY, sender, slot, &header, &noise));
+                read_all(
+                    &mut session,
+                    &seal(ROUND_KEY, sender, slot, &header, &noise),
+                );
             }
         }
     }

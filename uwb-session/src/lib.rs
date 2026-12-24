@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod cipher;
 mod controlee;
 mod controller;
 mod error;
@@ -19,6 +20,7 @@ mod step;
 mod tests;
 mod time;
 
+pub use cipher::{Aes128, SoftwareAes};
 pub use controlee::Controlee;
 pub use controller::Controller;
 pub use error::{ParamsError, ReadError};

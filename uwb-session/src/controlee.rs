@@ -4,7 +4,7 @@ use crate::message::{Action, Control, Round, Schedule};
 use crate::ranging::{Intervals, time_of_flight};
 use crate::step::{Cause, End, Failure, Failures, Message, Outcome, RoundReport, Step};
 use crate::time::{HORIZON, Moment, Slots, drift, window};
-use crate::{Instant, RangingResult, Rmarker, Session, TimeOfFlight};
+use crate::{Aes128, Instant, RangingResult, Rmarker, Session, SoftwareAes, TimeOfFlight};
 
 /// The device that answers.
 ///
@@ -21,8 +21,8 @@ use crate::{Instant, RangingResult, Rmarker, Session, TimeOfFlight};
 /// as recorded ones. But while it searches it takes any that is authentic, and with static
 /// STS a recorded one is.
 #[derive(Clone, Debug)]
-pub struct Controlee {
-    session: Session,
+pub struct Controlee<A = SoftwareAes> {
+    session: Session<A>,
     failures: Failures,
     /// A moment that is over.
     now: Moment,
@@ -74,7 +74,7 @@ enum Stage {
 
 impl NextRound {
     /// How far the clocks can have drifted apart since the last control message.
-    fn margin(&self, session: &Session) -> u64 {
+    fn margin(&self, session: &Session<impl Aes128>) -> u64 {
         let turn = session.params().blocks_rctu(self.stride);
         let silence = turn.saturating_mul(u64::from(self.missed) + 1);
         // The cap only matters if hours pass between rounds.
@@ -82,7 +82,7 @@ impl NextRound {
     }
 
     /// Until when to search for this round, at any place in its block.
-    fn search_end(&self, session: &Session) -> Moment {
+    fn search_end(&self, session: &Session<impl Aes128>) -> Moment {
         let params = session.params();
         self.start
             .plus(params.block_rctu())
@@ -96,28 +96,28 @@ impl NextRound {
     }
 
     /// Goes on by one's own clock.
-    fn advance(&mut self, session: &Session) {
+    fn advance(&mut self, session: &Session<impl Aes128>) {
         self.block = self.block.wrapping_add(u32::from(self.stride) + 1);
         self.start = self.start.plus(session.params().blocks_rctu(self.stride));
         self.problem = None;
     }
 
     /// Goes on after a round without a control message.
-    fn miss(&mut self, session: &Session) {
+    fn miss(&mut self, session: &Session<impl Aes128>) {
         self.advance(session);
         self.missed = self.missed.saturating_add(1);
         self.lost |= self.missed >= MAX_MISSED;
     }
 }
 
-impl Controlee {
+impl<A: Aes128> Controlee<A> {
     /// Joins a session, which may already run. It goes on until the controller stops it.
     ///
     /// The controller says so only once. So give a limit of failed rounds in a row, in
     /// case the controlee misses it. Every time in which a round should have come counts,
     /// also if it was too late to listen. The time before it first hears the controller
     /// does not: if that takes too long, stop calling it.
-    pub fn new(session: Session, failed_rounds: Option<NonZeroU32>) -> Self {
+    pub fn new(session: Session<A>, failed_rounds: Option<NonZeroU32>) -> Self {
         Self {
             session,
             failures: Failures::new(failed_rounds),
@@ -128,7 +128,7 @@ impl Controlee {
     }
 
     /// What to do next. Until the [`report`](Self::report) this returns the same again.
-    pub fn step(&self) -> Step {
+    pub fn step(&mut self) -> Step {
         match self.phase {
             Phase::Finished(end) => Step::Finished(end),
             Phase::Control => {
@@ -159,7 +159,7 @@ impl Controlee {
         }
     }
 
-    fn round_step(&self, schedule: &Schedule, start: Moment, stage: Stage) -> Step {
+    fn round_step(&mut self, schedule: &Schedule, start: Moment, stage: Stage) -> Step {
         let slots = Slots {
             round_start: start,
             length: self.session.params().slot_rctu(),
