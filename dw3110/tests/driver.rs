@@ -367,7 +367,7 @@ fn init_copes_with_a_blank_otp() {
     let (chip, mut radio) = radio(chip);
     block_on(radio.init(Config::default())).unwrap();
     let chip = chip.0.borrow();
-    assert_eq!(chip.u32(TX_POWER), 0, "left at its reset value");
+    assert_eq!(chip.u32(TX_POWER), 0x8282_8282, "its reset value");
     assert_eq!(chip.u16(TX_ANTD), 16390);
     assert_eq!(chip.u16(RX_ANTD), 16390);
 }
@@ -462,6 +462,103 @@ fn nothing_works_before_init() {
     assert_eq!(block_on(radio.now()), Err(Error::NotRunning));
     assert_eq!(block_on(radio.sleep()), Err(Error::NotRunning));
     assert_eq!(block_on(radio.wake()), Err(Error::NotRunning));
+}
+
+/// Whatever the settings were, the chip must end up as if it had just started with
+/// the new ones.
+#[test]
+fn reconfigure_is_like_init() {
+    let default = Config::default();
+    let configs = [
+        default,
+        Config {
+            channel: Channel::Ch5,
+            preamble_length: PreambleLength::Symbols1024,
+            data_rate: DataRate::Kbps850,
+            extended_frames: true,
+            ..default
+        },
+        Config {
+            tx_power: TxPower::Register(0x1234_5678),
+            antenna_delay: AntennaDelay::Ticks { tx: 7, rx: 8 },
+            sts: Some(StsLength::Units128),
+            sniff_off_micros: 16,
+            ..default
+        },
+        Config {
+            channel: Channel::Ch5,
+            sts: Some(StsLength::Units64),
+            address: Some(Address {
+                network: 1,
+                device: 2,
+            }),
+            ..default
+        },
+    ];
+    // Registers that nothing uses while a setting is off, that every call sets, or that
+    // only start something.
+    let ignored = |config: &Config, (file, offset): (u8, usize)| match (file, offset) {
+        (0x00, 0x0c..0x10 | 0x14..0x16) => config.address.is_none(),
+        // The old key, which the driver does not use again.
+        (0x02, 0x04..) => true,
+        (0x02, _) | (0x0e, 0x14..0x1a) => config.sts.is_none(),
+        (0x00, 0x34..0x37 | 0x3c..0x42) | (0x0b, _) | (0x11, 0x08..0x0c) => true,
+        _ => false,
+    };
+    for old in configs {
+        for new in configs {
+            let (fresh, fresh_radio) = ready_radio(new);
+            let (chip, mut radio) = ready_radio(old);
+            chip.air(Air::Events(1 << 17));
+            if old.sts.is_some() {
+                block_on(radio.set_sts(&KEY, 0)).unwrap();
+            }
+            // Leave something behind.
+            let mut buffer = [0; 8];
+            let timeout = Some(Duration::from_millis(1));
+            let result = block_on(radio.receive(&mut buffer, Start::Now, timeout));
+            assert_eq!(result, Err(Error::Timeout));
+
+            block_on(radio.reconfigure(new)).unwrap();
+            assert_eq!(radio.antenna_delay(), fresh_radio.antenna_delay());
+            for file in 0..0x20 {
+                let read = |chip: &Shared| chip.0.borrow().memory.get(&(file, 0)).cloned();
+                let expected = read(&fresh).unwrap_or(vec![0; 2048]);
+                let actual = read(&chip).unwrap_or(vec![0; 2048]);
+                for offset in (0..2048).filter(|&offset| !ignored(&new, (file, offset))) {
+                    assert_eq!(
+                        actual[offset], expected[offset],
+                        "{file:#x}:{offset:#x}, from {old:?} to {new:?}"
+                    );
+                }
+            }
+
+            // The key is gone.
+            let result = block_on(radio.transmit(b"x", Start::Now));
+            assert_eq!(result == Err(Error::NoStsKey), new.sts.is_some());
+        }
+    }
+}
+
+#[test]
+fn reconfigure_restarts_the_pll_only_for_another_channel() {
+    const SEQ_CTRL: (u8, u8) = (0x11, 0x08);
+    let (chip, mut radio) = ready_radio(Config::default());
+    for (channel, restarts) in [(Channel::Ch9, false), (Channel::Ch5, true)] {
+        chip.0.borrow_mut().set(SEQ_CTRL, &[0; 4]);
+        block_on(radio.reconfigure(Config {
+            channel,
+            ..Config::default()
+        }))
+        .unwrap();
+        assert_eq!(chip.0.borrow().u32(SEQ_CTRL) & 1 << 8 != 0, restarts);
+    }
+
+    chip.0.borrow_mut().pll_failures = u8::MAX;
+    let result = block_on(radio.reconfigure(Config::default()));
+    assert_eq!(result, Err(Error::PllUnlocked));
+    let result = block_on(radio.reconfigure(Config::default()));
+    assert_eq!(result, Err(Error::NotRunning));
 }
 
 #[test]

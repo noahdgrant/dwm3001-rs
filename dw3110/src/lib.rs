@@ -45,6 +45,8 @@ const FRAME_MS: u32 = 100;
 const LONGEST_WAIT_MS: u32 = 10_000;
 /// Qorvo's default antenna delay (DWM3001C datasheet, section 2.3).
 const DEFAULT_ANTENNA_DELAY: u16 = 16390;
+/// What TX_POWER holds after a reset.
+const TX_POWER_RESET: u32 = 0x8282_8282;
 /// Crystal trim to use if the chip has none stored.
 const DEFAULT_XTAL_TRIM: u8 = 0x2e;
 /// DGC_CFG0, which also shows whether the OTP holds receiver settings.
@@ -162,12 +164,42 @@ struct Calibration {
     has_rx_tune: bool,
     /// What the temperature sensor reads at 22 °C.
     temperature: Option<u8>,
+    channel_5: ChannelCalibration,
+    channel_9: ChannelCalibration,
     tx_power: Option<u32>,
     tx_antenna_delay: u16,
     rx_antenna_delay: u16,
 }
 
+/// What the module maker measured for one channel.
+#[derive(Clone, Copy, Default)]
+struct ChannelCalibration {
+    tx_power: Option<u32>,
+    /// Receive in the high half, transmit in the low half.
+    antenna_delay: Option<u32>,
+}
+
 impl Calibration {
+    /// Picks the values for the channel and the settings.
+    fn choose(&mut self, config: &Config) {
+        let factory = match config.channel {
+            Channel::Ch5 => self.channel_5,
+            Channel::Ch9 => self.channel_9,
+        };
+        self.tx_power = match config.tx_power {
+            TxPower::Register(value) => Some(value),
+            TxPower::Factory => factory.tx_power,
+        };
+        (self.tx_antenna_delay, self.rx_antenna_delay) = match config.antenna_delay {
+            AntennaDelay::Ticks { tx, rx } => (tx, rx),
+            AntennaDelay::Factory => factory
+                .antenna_delay
+                .map_or((DEFAULT_ANTENNA_DELAY, DEFAULT_ANTENNA_DELAY), |delays| {
+                    (delays as u16, (delays >> 16) as u16)
+                }),
+        };
+    }
+
     fn tx_antenna_delay(&self) -> Ticks {
         Ticks::new(u64::from(self.tx_antenna_delay))
     }
@@ -253,6 +285,41 @@ where
         self.check_ready().await?;
         self.read_calibration().await?;
         self.start_up().await
+    }
+
+    /// Changes the settings, without a reset.
+    ///
+    /// The chip forgets the key and nonce: call [`set_sts`](Self::set_sts) again if you
+    /// use them.
+    ///
+    /// This is fastest if the channel stays the same. The chip's clock then goes on as
+    /// well. With another channel it pauses for a moment, so do not compare
+    /// [`Instant`]s from before and after.
+    ///
+    /// If this fails, reset the chip and call [`init`](Self::init).
+    pub async fn reconfigure(&mut self, config: Config) -> Result<(), Spi, Irq> {
+        self.idle().await?;
+        // The pause may change.
+        self.sniff(false).await?;
+        // If this fails halfway, only `init` helps.
+        self.state = State::Uninitialised;
+        let new_channel = config.channel != self.config.channel;
+        self.config = config;
+        self.calibration.choose(&config);
+        self.has_sts_key = false;
+        self.format = Format::Data;
+
+        if new_channel {
+            self.stop_pll().await?;
+        }
+        self.load_channel_calibration().await?;
+        self.configure_radio().await?;
+        if new_channel {
+            self.lock_pll().await?;
+            self.calibrate_receiver().await?;
+            self.calibrated_at = self.read_temperature().await?;
+        }
+        self.finish().await
     }
 
     /// Sets the key and nonce of the scrambled timestamp sequence (STS), for the
@@ -755,6 +822,7 @@ where
         self.format = Format::Data;
         self.preamble_timeout = 0;
         self.load_calibration().await?;
+        self.load_channel_calibration().await?;
         self.configure_radio().await?;
         self.lock_pll().await?;
         self.calibrate_receiver().await?;
@@ -774,21 +842,8 @@ where
         let pll = self.read_otp(otp::PLL_LOCK_CODE).await?;
         let rx_tune = self.read_otp(otp::RX_TUNE).await?;
         let temperature = self.read_otp(otp::TEMPERATURE).await? as u8;
-        let channel = self.config.channel;
-
-        let tx_power = match self.config.tx_power {
-            TxPower::Register(value) => Some(value),
-            TxPower::Factory => programmed(self.read_otp(channel.tx_power_address()).await?),
-        };
-        let (tx_antenna_delay, rx_antenna_delay) = match self.config.antenna_delay {
-            AntennaDelay::Ticks { tx, rx } => (tx, rx),
-            AntennaDelay::Factory => {
-                programmed(self.read_otp(channel.antenna_delay_address()).await?)
-                    .map_or((DEFAULT_ANTENNA_DELAY, DEFAULT_ANTENNA_DELAY), |delays| {
-                        (delays as u16, (delays >> 16) as u16)
-                    })
-            }
-        };
+        let channel_5 = self.read_channel_calibration(Channel::Ch5).await?;
+        let channel_9 = self.read_channel_calibration(Channel::Ch9).await?;
 
         self.calibration = Calibration {
             bias: (ldo_low != 0 && ldo_high != 0 && bias != 0).then_some(bias),
@@ -796,17 +851,29 @@ where
             pll: (pll != 0).then_some(pll),
             has_rx_tune: rx_tune == RX_TUNE,
             temperature: (temperature != 0).then_some(temperature),
-            tx_power,
-            tx_antenna_delay,
-            rx_antenna_delay,
+            channel_5,
+            channel_9,
+            ..Calibration::default()
         };
+        self.calibration.choose(&self.config);
         Ok(())
     }
 
-    /// Copies the calibration to the registers.
+    async fn read_channel_calibration(
+        &mut self,
+        channel: Channel,
+    ) -> Result<ChannelCalibration, Spi, Irq> {
+        let tx_power = self.read_otp(channel.tx_power_address()).await?;
+        let antenna_delay = self.read_otp(channel.antenna_delay_address()).await?;
+        Ok(ChannelCalibration {
+            tx_power: programmed(tx_power),
+            antenna_delay: programmed(antenna_delay),
+        })
+    }
+
+    /// Copies the calibration that does not depend on the settings to the registers.
     async fn load_calibration(&mut self) -> Result<(), Spi, Irq> {
         let calibration = self.calibration;
-        let channel = self.config.channel;
 
         if let Some(bias) = calibration.bias {
             self.write_u16(regs::OTP_CFG, otp_cfg::LOAD_LDO | otp_cfg::LOAD_BIAS)
@@ -818,6 +885,13 @@ where
         if let Some(pll) = calibration.pll {
             self.write_u32(regs::PLL_CC, pll).await?;
         }
+        Ok(())
+    }
+
+    /// Copies the calibration for the current settings to the registers.
+    async fn load_channel_calibration(&mut self) -> Result<(), Spi, Irq> {
+        let calibration = self.calibration;
+        let channel = self.config.channel;
 
         if calibration.has_rx_tune {
             let channel_9 = match channel {
@@ -835,9 +909,9 @@ where
             }
         }
 
-        if let Some(value) = calibration.tx_power {
-            self.write_u32(regs::TX_POWER, value).await?;
-        }
+        // `reconfigure` may have to undo another value.
+        let tx_power = calibration.tx_power.unwrap_or(TX_POWER_RESET);
+        self.write_u32(regs::TX_POWER, tx_power).await?;
         self.write_u16(regs::TX_ANTD, calibration.tx_antenna_delay)
             .await?;
         self.write_u16(regs::RX_ANTD, calibration.rx_antenna_delay)

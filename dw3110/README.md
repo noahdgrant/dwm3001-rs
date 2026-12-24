@@ -18,6 +18,7 @@ It can:
 - send and receive frames that are only an STS, without data (SP3)
 - ignore frames for other boards, without waking the processor
 - measure its temperature, and calibrate again when that changed a lot
+- change its settings without a reset, also the channel
 - keep transmitting, for tests in a lab
 - read and write any register, for what this driver does not support
 - put the chip to sleep and wake it, which takes about 3 ms
