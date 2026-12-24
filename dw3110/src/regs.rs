@@ -120,6 +120,15 @@ pub const IP_TS_UNRELIABLE: u8 = 0x1f;
 /// Like [`IP_TS`], from the STS. All eight flags are reasons not to trust it.
 pub const STS_TS: Reg = Reg(0x0c, 0x08);
 pub const CIA_DIAG_0: Reg = Reg(0x0c, 0x20);
+/// The strongest sample of the preamble's impulse response: its number is in the bits
+/// from 21 on.
+pub const IP_DIAG_0: Reg = Reg(0x0c, 0x28);
+/// The first path in the preamble's impulse response, with six fractional bits.
+pub const IP_DIAG_8: Reg = Reg(0x0c, 0x48);
+/// Like [`IP_DIAG_0`], from the STS.
+pub const STS_DIAG_0: Reg = Reg(0x0c, 0x5c);
+/// Like [`IP_DIAG_8`], from the STS.
+pub const STS_DIAG_8: Reg = Reg(0x0d, 0x10);
 /// The receive antenna delay, in the low half of CIA_CONF.
 pub const RX_ANTD: Reg = Reg(0x0e, 0x00);
 /// MINDIAG, also in CIA_CONF: keep no diagnostics of received frames.
@@ -143,10 +152,20 @@ pub const BIAS_CTRL: Reg = Reg(0x11, 0x1f);
 pub const RX_BUFFER: Reg = Reg(0x12, 0x00);
 pub const TX_BUFFER: Reg = Reg(0x14, 0x00);
 
+/// The register file with the channel impulse responses. It is too long for the
+/// offset in a header, so it needs the pointer.
+pub const ACC_MEM: u8 = 0x15;
+/// Reads from where [`PTR_ADDR_A`] and [`PTR_OFFSET_A`] point.
+pub const INDIRECT_PTR_A: Reg = Reg(0x1d, 0x00);
+pub const PTR_ADDR_A: Reg = Reg(0x1f, 0x04);
+pub const PTR_OFFSET_A: Reg = Reg(0x1f, 0x08);
+
 /// CLK_CTRL bits, in its low half.
 pub mod clk_ctrl {
     /// The reset value: every clock starts by itself when the chip needs it.
     pub const AUTOMATIC: u16 = 0x0200;
+    /// ACC_CLK_EN and ACC_MCLK_EN, to read the channel impulse response.
+    pub const READ_CIR: u16 = AUTOMATIC | 1 << 6 | 1 << 15;
     /// Run from the fast RC oscillator instead of the PLL.
     pub const FAST_RC: u16 = AUTOMATIC | 0b11;
 }
