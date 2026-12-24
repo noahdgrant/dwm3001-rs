@@ -18,7 +18,8 @@ It can:
 - tell you how strongly each frame came in
 - read the channel impulse response, which shows the direct signal and its reflections
 - protect receive times from attackers with a scrambled timestamp sequence (STS)
-- send and receive frames that are only an STS, without data (SP3)
+- send and receive frames that are only an STS, without data (SP3), next to data frames with an
+  STS or without
 - ignore frames for other boards, without waking the processor, by their 16-bit or 64-bit
   address and their type
 - measure its temperature, and calibrate again when that changed a lot

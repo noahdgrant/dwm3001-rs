@@ -1707,6 +1707,65 @@ fn a_frame_without_data_has_no_address() {
 }
 
 #[test]
+fn data_can_go_without_the_sts() {
+    let (chip, mut radio) = secure_radio(StsLength::Units64, 64);
+    let sys_cfg = || chip.0.borrow().u32(SYS_CFG);
+    block_on(radio.set_data_sts(false)).unwrap();
+    assert_eq!(sys_cfg(), 0x88);
+
+    // The preamble gives the time, and a bad STS does not matter.
+    chip.0.borrow_mut().set(STS_STS, &[0, 0]);
+    assert_eq!(receive(&mut radio), Ok(Instant::from_ticks(1)));
+    assert_eq!(sys_cfg(), 0x88);
+    let sts = block_on(radio.cir_paths(Cir::Sts));
+    assert_eq!(sts, Err(Error::StsOff));
+
+    // Frames without data still have one, and use the same key.
+    chip.air(Air::Events(1 << 13 | 1 << 10));
+    let frame = block_on(radio.receive_sts(Start::Now, None));
+    assert_eq!(frame, Err(Error::BadFrame(BadFrame::Sts)));
+    assert_eq!(sys_cfg(), 0x3188);
+    chip.0.borrow_mut().set(STS_STS, &[64, 0]);
+    let frame = block_on(radio.receive_sts(Start::Now, None)).unwrap();
+    assert_eq!(frame.received_at, Instant::from_ticks(2));
+    block_on(radio.cir_paths(Cir::Sts)).unwrap();
+
+    chip.air(Air::Events(1 << 7));
+    block_on(radio.transmit(b"x", Start::Now)).unwrap();
+    assert_eq!(sys_cfg(), 0x88);
+    block_on(radio.transmit_sts(Start::Now)).unwrap();
+    assert_eq!(sys_cfg(), 0x3188);
+
+    // Back to an STS in all frames.
+    block_on(radio.set_data_sts(true)).unwrap();
+    block_on(radio.transmit(b"x", Start::Now)).unwrap();
+    assert_eq!(sys_cfg(), 0x1188);
+}
+
+#[test]
+fn data_without_the_sts_needs_no_key() {
+    let config = Config {
+        sts: Some(StsLength::Units64),
+        ..Config::default()
+    };
+    let (chip, mut radio) = ready_radio(config);
+    chip.air(Air::Events(1 << 7));
+    block_on(radio.set_data_sts(false)).unwrap();
+    block_on(radio.transmit(b"x", Start::Now)).unwrap();
+    let result = block_on(radio.transmit_sts(Start::Now));
+    assert_eq!(result, Err(Error::NoStsKey));
+
+    // It stays until `init`.
+    block_on(radio.reconfigure(config)).unwrap();
+    assert_eq!(chip.0.borrow().u32(SYS_CFG), 0x88);
+    block_on(radio.transmit(b"x", Start::Now)).unwrap();
+    chip.0.borrow_mut().reset();
+    block_on(radio.init(config)).unwrap();
+    let result = block_on(radio.transmit(b"x", Start::Now));
+    assert_eq!(result, Err(Error::NoStsKey));
+}
+
+#[test]
 fn sts_key_and_nonce_go_in_last_byte_first() {
     let (chip, mut radio) = secure_radio(StsLength::Units64, 64);
     chip.0.borrow_mut().set(STS_CTRL, &[0]);
