@@ -47,6 +47,8 @@ pub const DEV_ID: Reg = Reg(0x00, 0x00);
 /// The network in the high half, the address in the low half.
 pub const PANADR: Reg = Reg(0x00, 0x0c);
 pub const SYS_CFG: Reg = Reg(0x00, 0x10);
+/// The checksum of the last read.
+pub const SPI_RD_CRC: Reg = Reg(0x00, 0x18);
 pub const FF_CFG: Reg = Reg(0x00, 0x14);
 /// Let data frames through the filter.
 pub const FF_CFG_DATA: u16 = 1 << 1;
@@ -234,6 +236,7 @@ pub mod sys_cfg {
     pub const DISABLE_DOUBLE_BUFFER: u32 = 1 << 3;
     pub const EXTENDED_FRAMES: u32 = 1 << 4;
     pub const FAST_PHR: u32 = 1 << 5;
+    pub const SPI_CHECKSUM: u32 = 1 << 6;
     pub const TIMESTAMP_FROM_PREAMBLE: u32 = 1 << 7;
     pub const TIMESTAMP_FROM_STS: u32 = 1 << 8;
     pub const RX_TIMEOUT: u32 = 1 << 9;
@@ -249,6 +252,8 @@ pub mod sys_cfg {
 /// SYS_STATUS and SYS_ENABLE bits.
 pub mod status {
     pub const PLL_LOCKED: u32 = 1 << 1;
+    /// SPICRCE: the checksum of a write was wrong.
+    pub const SPI_CHECKSUM_ERROR: u8 = 1 << 2;
     pub const TX_DONE: u32 = 1 << 7;
     pub const TIMESTAMP_DONE: u32 = 1 << 10;
     pub const PHR_ERROR: u32 = 1 << 12;

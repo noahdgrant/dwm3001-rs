@@ -9,6 +9,10 @@ use core::fmt;
 pub enum Error<Spi, Irq> {
     /// The SPI bus failed.
     Spi(Spi),
+    /// Data got damaged on the SPI bus. Only a driver
+    /// [`with_spi_checksum`](crate::Dw3110::with_spi_checksum) can tell. Reset the
+    /// chip and call [`init`](crate::Dw3110::init).
+    SpiChecksum,
     /// The interrupt pin failed.
     Irq(Irq),
     /// The chip did not report that it is ready. Reset it before
@@ -75,6 +79,7 @@ impl<Spi: fmt::Debug, Irq: fmt::Debug> fmt::Display for Error<Spi, Irq> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Spi(e) => write!(f, "SPI error: {e:?}"),
+            Error::SpiChecksum => f.write_str("data got damaged on the SPI bus"),
             Error::Irq(e) => write!(f, "interrupt pin error: {e:?}"),
             Error::NotReady => f.write_str("the chip is not ready"),
             Error::WrongDevice(id) => write!(f, "unexpected device ID {id:#010x}"),
