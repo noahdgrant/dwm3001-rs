@@ -706,6 +706,8 @@ fn sts_settings() {
         assert_eq!(chip.get(STS_CFG, 1), [code]);
         assert_eq!(chip.get((0x0e, 0x14), 1), [threshold]);
         assert_eq!(chip.get((0x0e, 0x16), 1), [0x9b]);
+        // Without the two checks that compare the STS with the preamble.
+        assert_eq!(chip.get((0x0e, 0x19), 1), [0x30]);
     }
 }
 

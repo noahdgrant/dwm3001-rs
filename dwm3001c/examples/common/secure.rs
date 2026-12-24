@@ -26,9 +26,7 @@ use core::time::Duration;
 
 use aes::Aes128;
 use cmac::{Cmac, KeyInit, Mac};
-use dw3110::{
-    BadFrame, Config, Dw3110, Error, Frame, PreambleLength, Start, StsLength, Ticks, ranging,
-};
+use dw3110::{BadFrame, Config, Dw3110, Error, Frame, Start, StsLength, Ticks, ranging};
 use embassy_time::Timer;
 use embedded_hal_async::delay::DelayNs;
 use embedded_hal_async::digital::Wait;
@@ -73,8 +71,6 @@ pub enum Problem {
 
 pub fn radio_config() -> Config {
     Config {
-        // With a shorter preamble, the chip rejects more good frames.
-        preamble_length: PreambleLength::Symbols512,
         sts: Some(StsLength::Units64),
         ..Config::default()
     }
