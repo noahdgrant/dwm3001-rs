@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use dw3110::{
     Address, AntennaDelay, BadFrame, Channel, Cir, CirSample, Config, DataRate, Dw3110, Error,
-    Instant, Pin, PinMode, PreambleLength, Start, StsLength, Ticks, Timeout, TxPower,
+    FrameType, Instant, Pin, PinMode, PreambleLength, Start, StsLength, Ticks, Timeout, TxPower,
 };
 use embassy_futures::block_on;
 use embedded_hal::digital;
@@ -1246,6 +1246,44 @@ fn sends_only_if_the_channel_is_clear() {
 
     let result = block_on(radio.transmit_if_clear(b"hello", Duration::from_secs(1)));
     assert_eq!(result, Err(Error::TimeoutTooLong));
+}
+
+#[test]
+fn the_filter_settings_stay_until_init() {
+    const EUI_64: (u8, u8) = (0x00, 0x04);
+    const FF_CFG: (u8, u8) = (0x00, 0x14);
+    let config = Config {
+        address: Some(Address {
+            network: 0x1234,
+            device: 1,
+        }),
+        ..Config::default()
+    };
+    let mut chip = Chip::new();
+    chip.set(EUI_64, &[8, 7, 6, 5, 4, 3, 2, 1]);
+    let (chip, mut radio) = radio(chip);
+    block_on(radio.init(config)).unwrap();
+    assert_eq!(radio.long_address(), 0x0102_0304_0506_0708);
+    assert_eq!(chip.0.borrow().u16(FF_CFG), 1 << 1);
+
+    block_on(radio.set_long_address(0xff)).unwrap();
+    block_on(radio.set_frame_types(&[FrameType::Beacon, FrameType::Command])).unwrap();
+    let check = || {
+        let chip = chip.0.borrow();
+        assert_eq!(chip.get(EUI_64, 8), [0xff, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(chip.u16(FF_CFG), 1 << 0 | 1 << 3);
+    };
+    check();
+    block_on(radio.sleep()).unwrap();
+    block_on(radio.wake()).unwrap();
+    check();
+    block_on(radio.reconfigure(config)).unwrap();
+    check();
+
+    chip.0.borrow_mut().reset();
+    block_on(radio.init(config)).unwrap();
+    assert_eq!(radio.long_address(), 0);
+    assert_eq!(chip.0.borrow().u16(FF_CFG), 1 << 1);
 }
 
 #[test]

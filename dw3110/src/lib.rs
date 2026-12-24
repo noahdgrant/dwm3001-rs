@@ -22,7 +22,7 @@ use embedded_hal_async::delay::DelayNs;
 use embedded_hal_async::digital::Wait;
 use embedded_hal_async::spi::SpiDevice;
 
-pub use address::{Address, BROADCAST, Header};
+pub use address::{Address, BROADCAST, Device, FrameHeader, FrameType, Header};
 pub use cir::{Cir, CirPaths, CirSample};
 pub use config::{
     AntennaDelay, Channel, Config, DataRate, PreambleCode, PreambleLength, Sfd, StsLength, TxPower,
@@ -72,6 +72,9 @@ const RECALIBRATE_STEPS: u8 = 19;
 
 /// How many samples of the channel impulse response to read at once.
 const CIR_CHUNK: usize = 32;
+
+/// The frame types that the filter lets through at first.
+const DATA_FRAMES: u16 = 1 << FrameType::Data as u16;
 
 /// How often to start the PLL again if it does not lock.
 const PLL_RETRIES: u8 = 2;
@@ -258,6 +261,10 @@ pub struct Dw3110<Spi, Irq, Delay> {
     /// What the temperature sensor read at the last calibration.
     calibrated_at: u8,
     state: State,
+    /// The 64-bit address, for the filter.
+    long_address: u64,
+    /// The frame types that the filter lets through.
+    frame_types: u16,
     /// Whether to protect the SPI bus with a checksum.
     wants_checksum: bool,
     /// Whether the chip expects it. It does not after a reset.
@@ -288,6 +295,8 @@ where
             preamble_timeout: 0,
             calibrated_at: 0,
             state: State::Uninitialised,
+            long_address: 0,
+            frame_types: DATA_FRAMES,
             wants_checksum: false,
             sends_checksum: false,
             last_read: 0,
@@ -318,6 +327,9 @@ where
         self.config = config;
         self.check_ready().await?;
         self.read_calibration().await?;
+        // The chip gets it from its OTP.
+        self.long_address = u64::from_le_bytes(self.read(regs::EUI_64).await?);
+        self.frame_types = DATA_FRAMES;
         self.start_up().await
     }
 
@@ -346,6 +358,38 @@ where
         self.idle().await?;
         self.write(regs::XTAL, &[trim]).await?;
         self.calibration.xtal = trim;
+        Ok(())
+    }
+
+    /// This board's 64-bit address. [`init`](Self::init) reads the one that its maker
+    /// stored in the chip. That is 0 if there is none, as on our DWM3001C boards.
+    pub fn long_address(&self) -> u64 {
+        self.long_address
+    }
+
+    /// Changes this board's 64-bit address, until the next [`init`](Self::init).
+    ///
+    /// With a [`Config::address`], the chip lets frames for either address through.
+    /// Without one it does not look at addresses, and this does nothing.
+    pub async fn set_long_address(&mut self, address: u64) -> Result<(), Spi, Irq> {
+        self.idle().await?;
+        self.write(regs::EUI_64, &address.to_le_bytes()).await?;
+        self.long_address = address;
+        Ok(())
+    }
+
+    /// Chooses which kinds of frames to receive, until the next [`init`](Self::init). At
+    /// first, that is only [`FrameType::Data`].
+    ///
+    /// This only does something with a [`Config::address`]. Without one, the chip lets
+    /// everything through. The chip still checks the network and the address, except of
+    /// kinds that have none, such as [`FrameType::Ack`]. Use [`FrameHeader`] to find out
+    /// what came in.
+    pub async fn set_frame_types(&mut self, types: &[FrameType]) -> Result<(), Spi, Irq> {
+        self.idle().await?;
+        let types = FrameType::filter(types);
+        self.write_u16(regs::FF_CFG, types).await?;
+        self.frame_types = types;
         Ok(())
     }
 
@@ -1205,7 +1249,9 @@ where
         if let Some(address) = config.address {
             // Before SYS_CFG, which turns the filter on.
             self.write_u32(regs::PANADR, address.register()).await?;
-            self.write_u16(regs::FF_CFG, regs::FF_CFG_DATA).await?;
+            self.write(regs::EUI_64, &self.long_address.to_le_bytes())
+                .await?;
+            self.write_u16(regs::FF_CFG, self.frame_types).await?;
         }
         self.write_u32(regs::SYS_CFG, self.sys_cfg(Format::Data))
             .await?;
