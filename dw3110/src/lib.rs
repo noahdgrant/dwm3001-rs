@@ -267,6 +267,8 @@ pub struct Dw3110<Spi, Irq, Delay> {
     config: Config,
     calibration: Calibration,
     has_sts_key: bool,
+    /// Whether frames with data have an STS too, if there is one.
+    data_sts: bool,
     sniffs: bool,
     /// What SYS_CFG is set up for.
     format: Format,
@@ -308,6 +310,7 @@ where
             config: Config::default(),
             calibration: Calibration::default(),
             has_sts_key: false,
+            data_sts: true,
             sniffs: false,
             format: Format::Data,
             preamble_timeout: 0,
@@ -351,6 +354,7 @@ where
         self.long_address = u64::from_le_bytes(self.read(regs::EUI_64).await?);
         self.frame_types = DATA_FRAMES;
         self.auto_ack = false;
+        self.data_sts = true;
         self.start_up().await
     }
 
@@ -448,7 +452,7 @@ where
     /// With [`Config::sts`], an acknowledgement has an STS as well. It counts as a frame
     /// for [`set_sts`](Self::set_sts), on both boards.
     pub async fn transmit_with_ack(&mut self, payload: &[u8]) -> Result<Instant, Spi, Irq> {
-        let timeout = Duration::from(self.config.frame_time(ACK_LENGTH)) + ACK_WAIT;
+        let timeout = Duration::from(self.data_config().frame_time(ACK_LENGTH)) + ACK_WAIT;
         let units = self.timeout_units(Some(timeout).into())?;
         self.prepare_transmit(payload).await?;
         self.set_filter(FrameType::filter(&[FrameType::Ack]))
@@ -553,6 +557,26 @@ where
             .await?;
         self.has_sts_key = true;
         Ok(())
+    }
+
+    /// Chooses whether frames with data carry a scrambled timestamp sequence (STS), until
+    /// the next [`init`](Self::init). At first they do, if [`Config::sts`] is on. If that
+    /// is off, this does nothing.
+    ///
+    /// Without it, only [`transmit_sts`](Self::transmit_sts) and
+    /// [`receive_sts`](Self::receive_sts) use the STS. Data frames are then as if
+    /// [`Config::sts`] was off: they need no key, do not count for the nonce, and nothing
+    /// protects their receive times. The other board has to do the same.
+    ///
+    /// Protocols that measure with frames that are only an STS often send their data this
+    /// way. With this, they can mix both kinds without a call to
+    /// [`reconfigure`](Self::reconfigure) in between. The 802.15.4z standard calls such
+    /// data frames STS packet configuration 0 (SP0).
+    pub async fn set_data_sts(&mut self, on: bool) -> Result<(), Spi, Irq> {
+        self.idle().await?;
+        self.data_sts = on;
+        self.write_u32(regs::SYS_CFG, self.sys_cfg(self.format))
+            .await
     }
 
     /// Sends a frame, and returns when it left the antenna.
@@ -833,7 +857,7 @@ where
         self.send(&Command::Tx.header()).await?;
 
         // The chip cannot say that it is asleep.
-        let time = Duration::from(self.config.frame_time(payload.len()));
+        let time = Duration::from(self.data_config().frame_time(payload.len()));
         self.delay
             .delay_us(time.as_micros() as u32 + FALL_ASLEEP_US)
             .await;
@@ -1024,7 +1048,7 @@ where
 
     async fn check_cir(&mut self, cir: Cir) -> Result<(), Spi, Irq> {
         self.idle().await?;
-        if cir == Cir::Sts && self.config.sts.is_none() {
+        if cir == Cir::Sts && self.sts(self.format).is_none() {
             return Err(Error::StsOff);
         }
         Ok(())
@@ -1497,13 +1521,28 @@ where
         self.start(start, Command::Rx, Command::DelayedRx).await
     }
 
+    /// The settings for frames with data.
+    fn data_config(&self) -> Config {
+        Config {
+            sts: self.sts(Format::Data),
+            ..self.config
+        }
+    }
+
+    /// The STS of frames with this format.
+    fn sts(&self, format: Format) -> Option<StsLength> {
+        let has_sts = self.data_sts || format == Format::StsOnly;
+        self.config.sts.filter(|_| has_sts)
+    }
+
     /// SYS_CFG for a format, without a receive timeout.
     fn sys_cfg(&self, format: Format) -> u32 {
         let value = match format {
-            Format::Data => self.config.sys_cfg(),
+            Format::Data => self.data_config().sys_cfg(),
             // The chip would not listen again by itself: see `Listener`.
             Format::DataTwoBuffers => {
-                self.config.sys_cfg() & !(sys_cfg::DISABLE_DOUBLE_BUFFER | sys_cfg::KEEP_LISTENING)
+                self.data_config().sys_cfg()
+                    & !(sys_cfg::DISABLE_DOUBLE_BUFFER | sys_cfg::KEEP_LISTENING)
             }
             Format::StsOnly => self.config.sys_cfg_sts_only(),
         };
@@ -1688,7 +1727,7 @@ where
     /// Reads when and how a frame came in. The inner error is a time that the chip
     /// doesn't trust.
     async fn read_arrival(&mut self) -> Result<core::result::Result<StsFrame, BadFrame>, Spi, Irq> {
-        let (time, problem) = match self.config.sts {
+        let (time, problem) = match self.sts(self.format) {
             None => {
                 let [time @ .., _, _, flags] = self.read::<8>(regs::IP_TS).await?;
                 let unreliable = flags & regs::IP_TS_UNRELIABLE != 0;
@@ -1719,17 +1758,22 @@ where
 
     /// Gets the chip ready to send or receive a frame without data.
     async fn prepare_sts(&mut self) -> Result<(), Spi, Irq> {
-        self.prepare().await?;
+        self.idle().await?;
         if self.config.sts.is_none() {
             return Err(Error::StsOff);
         }
+        self.check_sts_key(Format::StsOnly)?;
         self.set_format(Format::StsOnly).await
     }
 
-    /// Makes sure that the chip is ready to send or receive.
+    /// Makes sure that the chip is ready to send or receive a frame with data.
     async fn prepare(&mut self) -> Result<(), Spi, Irq> {
         self.idle().await?;
-        if self.config.sts.is_some() && !self.has_sts_key {
+        self.check_sts_key(Format::Data)
+    }
+
+    fn check_sts_key(&self, format: Format) -> Result<(), Spi, Irq> {
+        if self.sts(format).is_some() && !self.has_sts_key {
             return Err(Error::NoStsKey);
         }
         Ok(())
