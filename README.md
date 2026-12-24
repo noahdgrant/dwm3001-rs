@@ -52,6 +52,9 @@ protected against attackers who try to make the distance look shorter; only the 
 
 `uwb_channel` logs the direct signal and the reflections in each frame from `uwb_tx`, for plotting.
 
+`match_clocks` finds the crystal trim that makes a board's clock agree with that of the board that
+runs `uwb_tx`.
+
 With more boards, `several_boards_initiator` measures the distance to each of the others in turn.
 Those run `several_boards_responder`, each built with its own address, such as `ADDRESS=3`.
 

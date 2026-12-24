@@ -287,6 +287,34 @@ where
         self.start_up().await
     }
 
+    /// The trim of the crystal, from 0 to 63. It is zero before [`init`](Self::init).
+    pub fn crystal_trim(&self) -> u8 {
+        self.calibration.xtal
+    }
+
+    /// Changes the trim of the crystal, from 0 to 63, which changes how fast this
+    /// board's clock runs. A higher value makes it slower, by about 0.6 ppm for each
+    /// step.
+    ///
+    /// Boards hear each other best when their clocks agree, and
+    /// [`ranging::single_sided`] gets more accurate. [`Frame::clock_offset`] is the
+    /// difference, and the `match_clocks` example of the `dwm3001c` crate uses it to
+    /// find the right trim.
+    ///
+    /// [`init`](Self::init) goes back to the factory's value. [`wake`](Self::wake) and
+    /// [`reconfigure`](Self::reconfigure) keep yours.
+    ///
+    /// # Panics
+    ///
+    /// If `trim` is above 63.
+    pub async fn set_crystal_trim(&mut self, trim: u8) -> Result<(), Spi, Irq> {
+        assert!(trim < 64, "the crystal trim is too high");
+        self.idle().await?;
+        self.write(regs::XTAL, &[trim]).await?;
+        self.calibration.xtal = trim;
+        Ok(())
+    }
+
     /// Changes the settings, without a reset.
     ///
     /// The chip forgets the key and nonce: call [`set_sts`](Self::set_sts) again if you
