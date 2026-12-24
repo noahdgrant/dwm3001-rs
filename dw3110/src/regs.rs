@@ -94,6 +94,10 @@ pub const SAR_TEMPERATURE: Reg = Reg(0x08, 0x09);
 pub const PLL_CFG: Reg = Reg(0x09, 0x00);
 pub const PLL_CC: Reg = Reg(0x09, 0x04);
 pub const PLL_CAL: Reg = Reg(0x09, 0x08);
+/// The third byte of PLL_CAL, which is not in the manual.
+pub const PLL_CAL_HIGH: Reg = Reg(0x09, 0x0a);
+/// Turns on the PLL's watchdog.
+pub const PLL_CAL_WATCHDOG: u8 = 1 << 3;
 pub const XTAL: Reg = Reg(0x09, 0x14);
 pub const AON_DIG_CFG: Reg = Reg(0x0a, 0x00);
 pub const AON_CTRL: Reg = Reg(0x0a, 0x04);

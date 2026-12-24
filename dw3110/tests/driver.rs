@@ -61,7 +61,8 @@ struct Chip {
     otp: HashMap<u16, u32>,
     commands: Vec<u8>,
     asleep: bool,
-    pll_locks: bool,
+    /// How often the PLL does not lock before it does.
+    pll_failures: u8,
     calibrates: bool,
     temperature: u8,
     air: Air,
@@ -85,7 +86,7 @@ impl Chip {
             ]),
             commands: Vec::new(),
             asleep: false,
-            pll_locks: true,
+            pll_failures: 0,
             calibrates: true,
             temperature: 0x75,
             air: Air::Silence,
@@ -150,9 +151,12 @@ impl Chip {
                 }
             }
             // SEQ_CTRL
-            (0x11, 0x08) if data[1] & 1 != 0 && self.pll_locks => {
+            (0x11, 0x08) if data[1] & 1 != 0 => {
                 self.set(reg, data);
-                self.raise(1 << 1);
+                match self.pll_failures {
+                    0 => self.raise(1 << 1),
+                    _ => self.pll_failures -= 1,
+                }
             }
             // RX_CAL
             (0x04, 0x0c) if data[0] & 0x10 != 0 && self.calibrates => self.set((0x04, 0x20), &[1]),
@@ -398,7 +402,7 @@ fn init_reports_what_is_wrong() {
     assert_eq!(result, Err(Error::WrongDevice(0xffff_ffff)));
 
     let mut chip = Chip::new();
-    chip.pll_locks = false;
+    chip.pll_failures = u8::MAX;
     let result = block_on(radio(chip).1.init(Config::default()));
     assert_eq!(result, Err(Error::PllUnlocked));
 
@@ -406,6 +410,30 @@ fn init_reports_what_is_wrong() {
     chip.calibrates = false;
     let result = block_on(radio(chip).1.init(Config::default()));
     assert_eq!(result, Err(Error::CalibrationFailed));
+}
+
+#[test]
+fn init_tries_again_if_the_pll_does_not_lock() {
+    const PLL_CFG: (u8, u8) = (0x09, 0x00);
+    const PLL_CAL_HIGH: (u8, u8) = (0x09, 0x0a);
+    for (channel, first, retry) in [
+        (Channel::Ch5, 0x1f3c, 0x1f39),
+        (Channel::Ch9, 0x0f3c, 0x0f39),
+    ] {
+        for (failures, pll_cfg, watchdog) in [(0, first, 0), (1, retry, 8), (2, retry, 8)] {
+            let mut chip = Chip::new();
+            chip.pll_failures = failures;
+            let (chip, mut radio) = radio(chip);
+            let result = block_on(radio.init(Config {
+                channel,
+                ..Config::default()
+            }));
+            assert_eq!(result, Ok(()));
+            let chip = chip.0.borrow();
+            assert_eq!(chip.u16(PLL_CFG), pll_cfg);
+            assert_eq!(chip.get(PLL_CAL_HIGH, 1), [watchdog]);
+        }
+    }
 }
 
 #[test]
