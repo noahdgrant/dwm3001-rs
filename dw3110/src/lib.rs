@@ -701,6 +701,9 @@ where
             State::Idle | State::Busy => return Ok(()),
             State::Asleep => {}
         }
+        // A chip that is still falling asleep does not notice chip select. In a test,
+        // 20 µs was enough.
+        self.delay.delay_us(100).await;
         self.spi
             .transaction(&mut [Operation::DelayNs(WAKE_UP_NS)])
             .await
