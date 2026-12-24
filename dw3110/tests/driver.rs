@@ -541,6 +541,32 @@ fn reconfigure_is_like_init() {
 }
 
 #[test]
+fn crystal_trim_stays_until_init() {
+    const XTAL: (u8, u8) = (0x09, 0x14);
+    let (chip, mut radio) = ready_radio(Config::default());
+    assert_eq!(radio.crystal_trim(), 0x2a);
+    block_on(radio.set_crystal_trim(63)).unwrap();
+    block_on(radio.reconfigure(Config::default())).unwrap();
+    block_on(radio.sleep()).unwrap();
+    assert_eq!(block_on(radio.set_crystal_trim(1)), Err(Error::NotRunning));
+    block_on(radio.wake()).unwrap();
+    assert_eq!(radio.crystal_trim(), 63);
+    assert_eq!(chip.0.borrow().get(XTAL, 1), [63]);
+
+    chip.0.borrow_mut().reset();
+    block_on(radio.init(Config::default())).unwrap();
+    assert_eq!(radio.crystal_trim(), 0x2a);
+    assert_eq!(chip.0.borrow().get(XTAL, 1), [0x2a]);
+}
+
+#[test]
+#[should_panic(expected = "the crystal trim is too high")]
+fn crystal_trim_has_a_limit() {
+    let (_, mut radio) = ready_radio(Config::default());
+    let _ = block_on(radio.set_crystal_trim(64));
+}
+
+#[test]
 fn reconfigure_restarts_the_pll_only_for_another_channel() {
     const SEQ_CTRL: (u8, u8) = (0x11, 0x08);
     let (chip, mut radio) = ready_radio(Config::default());
