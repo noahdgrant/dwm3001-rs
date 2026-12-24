@@ -270,14 +270,37 @@ impl Config {
         };
         let bits = (payload as u64 + 2) * 8;
         let bits = bits + bits.div_ceil(330) * 48;
-        let sts = match self.sts {
-            Some(length) => (length as u64 + 2) * STS_UNIT,
-            None => 0,
-        };
-        let chips = sts + HEADER_BITS * header_bit + bits * data_bit;
+        let chips = self.sts_chips() + HEADER_BITS * header_bit + bits * data_bit;
         Ticks::new(self.preamble_time().get() + chips * CHIP)
     }
 
+    /// How long a frame without data takes, as sent by
+    /// [`transmit_sts`](crate::Dw3110::transmit_sts). [`sts`](Self::sts) must be on.
+    ///
+    /// ```
+    /// use core::time::Duration;
+    /// use dw3110::{Config, StsLength};
+    ///
+    /// let config = Config {
+    ///     sts: Some(StsLength::Units64),
+    ///     ..Config::default()
+    /// };
+    /// assert_eq!(Duration::from(config.sts_frame_time()).as_micros(), 140);
+    /// assert_eq!(Duration::from(config.frame_time(0)).as_micros(), 170);
+    /// ```
+    pub const fn sts_frame_time(&self) -> Ticks {
+        Ticks::new(self.preamble_time().get() + self.sts_chips() * CHIP)
+    }
+
+    /// The length of the STS with its gaps.
+    const fn sts_chips(&self) -> u64 {
+        match self.sts {
+            Some(length) => (length as u64 + 2) * STS_UNIT,
+            None => 0,
+        }
+    }
+
+    /// SYS_CFG without a receive timeout, for frames with data.
     pub(crate) fn sys_cfg(&self) -> u32 {
         let mut value = sys_cfg::DISABLE_DOUBLE_BUFFER | sys_cfg::TIMESTAMP_FROM_PREAMBLE;
         if self.extended_frames {
@@ -295,7 +318,13 @@ impl Config {
         value
     }
 
-    /// The events that end a reception.
+    /// Like [`sys_cfg`](Self::sys_cfg), for frames without data. Those have no
+    /// address to filter by.
+    pub(crate) fn sys_cfg_sts_only(&self) -> u32 {
+        self.sys_cfg() & !(sys_cfg::FRAME_FILTER | sys_cfg::KEEP_LISTENING) | sys_cfg::STS_ONLY
+    }
+
+    /// The events that end a reception of a frame with data.
     pub(crate) fn rx_events(&self) -> u32 {
         // The chip also reports a checksum error for a frame that is for another
         // board and has nothing after its header.

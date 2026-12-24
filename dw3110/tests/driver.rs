@@ -748,6 +748,82 @@ fn sts_stays_on_with_a_receive_timeout() {
 }
 
 #[test]
+fn transmits_without_data() {
+    let (chip, mut radio) = secure_radio(StsLength::Units64, 64);
+    chip.air(Air::Events(1 << 7));
+    chip.0.borrow_mut().set(TX_TIME, &[1, 2, 3, 4, 5]);
+    let sent_at = block_on(radio.transmit_sts(Start::Now));
+    assert_eq!(sent_at, Ok(Instant::from_ticks(0x05_0403_0201)));
+    assert_eq!(chip.take_commands(), [0x01]);
+    assert_eq!(chip.0.borrow().u32(SYS_CFG), 0x3188);
+
+    // Only for that call.
+    block_on(radio.transmit(b"x", Start::Now)).unwrap();
+    assert_eq!(chip.0.borrow().u32(SYS_CFG), 0x1188);
+}
+
+#[test]
+fn receives_without_data() {
+    let (chip, mut radio) = secure_radio(StsLength::Units64, 64);
+    chip.air(Air::Events(1 << 13 | 1 << 10));
+    let mut receive = |timeout| block_on(radio.receive_sts(Start::Now, timeout));
+    let frame = receive(None).unwrap();
+    assert_eq!(frame.received_at, Instant::from_ticks(2));
+    assert_eq!(chip.0.borrow().u32(SYS_CFG), 0x3188);
+    assert!(!chip.0.borrow().interrupt());
+    receive(Some(Duration::from_millis(1))).unwrap();
+    assert_eq!(chip.0.borrow().u32(SYS_CFG), 0x3188 | 1 << 9);
+
+    for (events, error) in [
+        (1 << 13, Error::BadFrame(BadFrame::Timestamp)),
+        (1 << 26, Error::BadFrame(BadFrame::NoStart)),
+        (1 << 17, Error::Timeout),
+        (1 << 21, Error::Timeout),
+    ] {
+        chip.air(Air::Events(events));
+        assert_eq!(receive(None), Err(error));
+        assert!(!chip.0.borrow().interrupt());
+    }
+
+    // Only for that call.
+    chip.air(Air::Frame(b"hello".to_vec()));
+    block_on(radio.receive(&mut [0; 8], Start::Now, None)).unwrap();
+    assert_eq!(chip.0.borrow().u32(SYS_CFG), 0x1188);
+}
+
+#[test]
+fn a_frame_without_data_needs_the_right_sts() {
+    let (chip, mut radio) = secure_radio(StsLength::Units64, 38);
+    chip.air(Air::Events(1 << 13 | 1 << 10));
+    let result = block_on(radio.receive_sts(Start::Now, None));
+    assert_eq!(result, Err(Error::BadFrame(BadFrame::Sts)));
+
+    let (_, mut radio) = ready_radio(Config::default());
+    let result = block_on(radio.transmit_sts(Start::Now));
+    assert_eq!(result, Err(Error::StsOff));
+    let result = block_on(radio.receive_sts(Start::Now, None));
+    assert_eq!(result, Err(Error::StsOff));
+}
+
+#[test]
+fn a_frame_without_data_has_no_address() {
+    let config = Config {
+        sts: Some(StsLength::Units64),
+        address: Some(Address {
+            network: 1,
+            device: 2,
+        }),
+        ..Config::default()
+    };
+    let (chip, mut radio) = ready_radio(config);
+    block_on(radio.set_sts(&KEY, 0)).unwrap();
+    assert_eq!(chip.0.borrow().u32(SYS_CFG), 0x1589);
+    chip.air(Air::Events(1 << 7));
+    block_on(radio.transmit_sts(Start::Now)).unwrap();
+    assert_eq!(chip.0.borrow().u32(SYS_CFG), 0x3188);
+}
+
+#[test]
 fn sts_key_and_nonce_go_in_last_byte_first() {
     let (chip, mut radio) = secure_radio(StsLength::Units64, 64);
     chip.0.borrow_mut().set(STS_CTRL, &[0]);

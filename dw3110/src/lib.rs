@@ -124,6 +124,19 @@ impl ClockOffset {
     }
 }
 
+/// A received frame without data: see [`Dw3110::transmit_sts`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct StsFrame {
+    /// When the frame reached the antenna, from its scrambled timestamp sequence.
+    pub received_at: Instant,
+    /// How the sender's clock compares with ours. The STS does not protect this.
+    pub clock_offset: ClockOffset,
+    /// How strongly the frame came in.
+    pub signal: Signal,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
     Uninitialised,
@@ -155,6 +168,15 @@ impl Calibration {
     }
 }
 
+/// What a frame consists of.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Format {
+    /// A header and a payload, after the STS if there is one.
+    Data,
+    /// Nothing after the STS (SP3).
+    StsOnly,
+}
+
 /// What ended a wait for the interrupt line.
 enum Waited {
     Interrupt,
@@ -182,6 +204,8 @@ pub struct Dw3110<Spi, Irq, Delay> {
     calibration: Calibration,
     has_sts_key: bool,
     sniffs: bool,
+    /// What SYS_CFG is set up for.
+    format: Format,
     /// What PRE_TOC holds.
     preamble_timeout: u16,
     /// What the temperature sensor read at the last calibration.
@@ -207,6 +231,7 @@ where
             calibration: Calibration::default(),
             has_sts_key: false,
             sniffs: false,
+            format: Format::Data,
             preamble_timeout: 0,
             calibrated_at: 0,
             state: State::Uninitialised,
@@ -262,6 +287,72 @@ where
     /// Sends a frame, and returns when it left the antenna.
     pub async fn transmit(&mut self, payload: &[u8], start: Start) -> Result<Instant, Spi, Irq> {
         self.prepare_transmit(payload).await?;
+        self.finish_transmit(start).await
+    }
+
+    /// Sends a frame that ends after its scrambled timestamp sequence (STS), without
+    /// a header or a payload. Returns when it left the antenna. The other board needs
+    /// [`receive_sts`](Self::receive_sts).
+    ///
+    /// [`Config::sts`] must be on, and [`set_sts`](Self::set_sts) works the same as
+    /// for other frames. You can mix both kinds: this only affects one call.
+    ///
+    /// These frames are shorter than others, which saves time and power. Nothing in
+    /// them says who sent them or which measurement they belong to, so the boards have
+    /// to agree on that before. The 802.15.4z standard calls this STS packet
+    /// configuration 3 (SP3).
+    pub async fn transmit_sts(&mut self, start: Start) -> Result<Instant, Spi, Irq> {
+        self.prepare_sts().await?;
+        self.sniff(false).await?;
+        // For the preamble length. There is nothing to give a length of.
+        let control = self.config.tx_fctrl(0);
+        self.write_u32(regs::TX_FCTRL, control).await?;
+        self.finish_transmit(start).await
+    }
+
+    /// Receives a frame from [`transmit_sts`](Self::transmit_sts).
+    ///
+    /// `start` and `timeout` are like those of [`receive`](Self::receive). A frame
+    /// with another STS ends the call with [`BadFrame::Sts`]. So does a frame that is
+    /// meant for another board, because [`Config::address`] has no effect here.
+    pub async fn receive_sts(
+        &mut self,
+        start: Start,
+        timeout: impl Into<Timeout>,
+    ) -> Result<StsFrame, Spi, Irq> {
+        let timeout = timeout.into();
+        let units = self.timeout_units(timeout)?;
+        self.prepare_sts().await?;
+        self.sniff(timeout.start.is_none()).await?;
+        self.set_rx_timeout(units).await?;
+        self.write_u32(regs::SYS_ENABLE, status::RX_STS_ENDED)
+            .await?;
+        self.start(start, Command::Rx, Command::DelayedRx).await?;
+
+        match self
+            .wait(rx_limit_ms(start, timeout.frame), pending())
+            .await?
+        {
+            Waited::Interrupt => {}
+            _ => return Err(Error::NoResponse),
+        }
+        let events = self.read_u32(regs::SYS_STATUS).await?;
+        let error = if events & status::RX_DONE != 0 {
+            (events & status::TIMESTAMP_DONE == 0).then_some(Error::BadFrame(BadFrame::Timestamp))
+        } else if events & (status::RX_TIMEOUT | status::PREAMBLE_TIMEOUT) != 0 {
+            Some(Error::Timeout)
+        } else {
+            Some(Error::BadFrame(BadFrame::NoStart))
+        };
+        if let Some(error) = error {
+            self.idle().await?;
+            return Err(error);
+        }
+        self.finish_arrival().await
+    }
+
+    /// Sends the frame that is ready in the chip.
+    async fn finish_transmit(&mut self, start: Start) -> Result<Instant, Spi, Irq> {
         self.write_u32(regs::SYS_ENABLE, status::TX_DONE).await?;
         self.start(start, Command::Tx, Command::DelayedTx).await?;
 
@@ -492,6 +583,7 @@ where
     async fn start_up(&mut self) -> Result<(), Spi, Irq> {
         self.has_sts_key = false;
         self.sniffs = false;
+        self.format = Format::Data;
         self.preamble_timeout = 0;
         self.load_calibration().await?;
         self.configure_radio().await?;
@@ -718,6 +810,7 @@ where
             return Err(Error::PayloadTooLong);
         }
         self.prepare().await?;
+        self.set_format(Format::Data).await?;
         self.sniff(false).await?;
         self.spi
             .transaction(&mut [
@@ -734,12 +827,29 @@ where
     async fn start_receive(&mut self, start: Start, timeout: Timeout) -> Result<(), Spi, Irq> {
         let units = self.timeout_units(timeout)?;
         self.prepare().await?;
+        self.set_format(Format::Data).await?;
         // The preamble timeout does not count the pauses.
         self.sniff(timeout.start.is_none()).await?;
         self.set_rx_timeout(units).await?;
         self.write_u32(regs::SYS_ENABLE, self.config.rx_events())
             .await?;
         self.start(start, Command::Rx, Command::DelayedRx).await
+    }
+
+    /// SYS_CFG for a format, without a receive timeout.
+    fn sys_cfg(&self, format: Format) -> u32 {
+        match format {
+            Format::Data => self.config.sys_cfg(),
+            Format::StsOnly => self.config.sys_cfg_sts_only(),
+        }
+    }
+
+    async fn set_format(&mut self, format: Format) -> Result<(), Spi, Irq> {
+        if self.format != format {
+            self.write_u32(regs::SYS_CFG, self.sys_cfg(format)).await?;
+            self.format = format;
+        }
+        Ok(())
     }
 
     /// Turns SNIFF mode on, if the settings ask for it, or off. It has to be off to
@@ -774,7 +884,7 @@ where
             self.write_u16(regs::PRE_TOC, preamble).await?;
             self.preamble_timeout = preamble;
         }
-        let mut config = self.config.sys_cfg();
+        let mut config = self.sys_cfg(self.format);
         if units != 0 {
             let [a, b, c, _] = units.to_le_bytes();
             self.write(regs::RX_FWTO, &[a, b, c]).await?;
@@ -873,6 +983,21 @@ where
             ])
             .await
             .map_err(Error::Spi)?;
+        let StsFrame {
+            received_at,
+            clock_offset,
+            signal,
+        } = self.finish_arrival().await?;
+        Ok(Some(Frame {
+            payload,
+            received_at,
+            clock_offset,
+            signal,
+        }))
+    }
+
+    /// Reads when and how a frame came in.
+    async fn finish_arrival(&mut self) -> Result<StsFrame, Spi, Irq> {
         let (time, problem) = match self.config.sts {
             None => {
                 let [time @ .., _, _, flags] = self.read::<8>(regs::IP_TS).await?;
@@ -902,12 +1027,20 @@ where
         if let Some(problem) = problem {
             return Err(Error::BadFrame(problem));
         }
-        Ok(Some(Frame {
-            payload,
+        Ok(StsFrame {
             received_at,
             clock_offset,
             signal,
-        }))
+        })
+    }
+
+    /// Gets the chip ready to send or receive a frame without data.
+    async fn prepare_sts(&mut self) -> Result<(), Spi, Irq> {
+        self.prepare().await?;
+        if self.config.sts.is_none() {
+            return Err(Error::StsOff);
+        }
+        self.set_format(Format::StsOnly).await
     }
 
     /// Makes sure that the chip is ready to send or receive.

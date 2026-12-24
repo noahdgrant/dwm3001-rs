@@ -166,6 +166,8 @@ pub mod sys_cfg {
     pub const KEEP_LISTENING: u32 = 1 << 10;
     /// The STS goes between the start-of-frame delimiter and the header.
     pub const STS_BEFORE_HEADER: u32 = 1 << 12;
+    /// The frame ends after the STS.
+    pub const STS_ONLY: u32 = 0b11 << 12;
 }
 
 /// SYS_STATUS and SYS_ENABLE bits.
@@ -174,6 +176,8 @@ pub mod status {
     pub const TX_DONE: u32 = 1 << 7;
     pub const TIMESTAMP_DONE: u32 = 1 << 10;
     pub const PHR_ERROR: u32 = 1 << 12;
+    /// A frame came in, good or bad. For one without data, there is nothing else.
+    pub const RX_DONE: u32 = 1 << 13;
     pub const RX_GOOD: u32 = 1 << 14;
     pub const FCS_ERROR: u32 = 1 << 15;
     pub const REED_SOLOMON_ERROR: u32 = 1 << 16;
@@ -191,6 +195,9 @@ pub mod status {
         | RX_TIMEOUT
         | PREAMBLE_TIMEOUT
         | SFD_TIMEOUT;
+
+    /// Everything that ends the reception of a frame without data.
+    pub const RX_STS_ENDED: u32 = RX_DONE | RX_TIMEOUT | PREAMBLE_TIMEOUT | SFD_TIMEOUT;
 
     /// Clears every event. The first four bytes are SYS_STATUS bits 0 to 31, the
     /// others bits 32 to 47. Reserved bits stay zero.

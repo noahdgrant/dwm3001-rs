@@ -14,6 +14,7 @@ It can:
 - tell you how long a frame takes, to choose reply times and timeouts
 - tell you how strongly each frame came in
 - protect receive times from attackers with a scrambled timestamp sequence (STS)
+- send and receive frames that are only an STS, without data (SP3)
 - ignore frames for other boards, without waking the processor
 - measure its temperature, and calibrate again when that changed a lot
 - put the chip to sleep and wake it, which takes about 3 ms
