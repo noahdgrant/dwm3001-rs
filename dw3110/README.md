@@ -27,6 +27,7 @@ It can:
 - change its settings without a reset, also the channel
 - use its GPIO pins, also to show on LEDs what the radio does
 - keep transmitting, for tests in a lab
+- encrypt and decrypt frames (AES-128 in CCM* mode, as in IEEE 802.15.4)
 - protect the SPI bus with a checksum, if it is long or noisy
 - read and write any register, for what this driver does not support
 - put the chip to sleep and wake it, which takes about 3 ms
@@ -36,7 +37,8 @@ It can:
 It uses the factory calibration that is stored in the chip, including the transmit
 power and antenna delays that Qorvo measured for each DWM3001C.
 
-It does not support angle of arrival (PDoA) or the chip's AES engine.
+It does not support angle of arrival (PDoA), or longer keys and GCM mode in the chip's AES
+engine.
 
 ## Example
 
