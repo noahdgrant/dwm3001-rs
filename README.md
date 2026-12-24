@@ -50,6 +50,8 @@ cargo run --release -p dwm3001c --features defmt --example uwb_tx -- --probe <VI
 between the boards. `secure_ranging_initiator` and `secure_ranging_responder` do the same, but
 protected against attackers who try to make the distance look shorter; only the responder logs it.
 
+`uwb_channel` logs the direct signal and the reflections in each frame from `uwb_tx`, for plotting.
+
 With more boards, `several_boards_initiator` measures the distance to each of the others in turn.
 Those run `several_boards_responder`, each built with its own address, such as `ADDRESS=3`.
 

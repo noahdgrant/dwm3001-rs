@@ -3,6 +3,7 @@
 #![warn(missing_docs)]
 
 mod address;
+mod cir;
 mod config;
 mod error;
 pub mod ranging;
@@ -21,6 +22,7 @@ use embedded_hal_async::digital::Wait;
 use embedded_hal_async::spi::SpiDevice;
 
 pub use address::{Address, BROADCAST, Header};
+pub use cir::{Cir, CirPaths, CirSample};
 pub use config::{
     AntennaDelay, Channel, Config, DataRate, PreambleCode, PreambleLength, Sfd, StsLength, TxPower,
 };
@@ -57,6 +59,9 @@ const SNIFF_ON: u8 = 3;
 const DEGREES_PER_STEP: f32 = 1.05;
 /// 20 °C in steps of the temperature sensor.
 const RECALIBRATE_STEPS: u8 = 19;
+
+/// How many samples of the channel impulse response to read at once.
+const CIR_CHUNK: usize = 32;
 
 /// How often to start the PLL again if it does not lock.
 const PLL_RETRIES: u8 = 2;
@@ -526,6 +531,68 @@ where
         self.finish().await?;
         self.calibrated_at = now;
         Ok(true)
+    }
+
+    /// Reads samples of the channel impulse response (CIR) of the last received frame,
+    /// from sample number `start` on.
+    ///
+    /// The CIR shows how strongly the signal came in over time: first directly, then
+    /// from every reflection. Together with [`cir_paths`](Self::cir_paths) it can
+    /// tell you whether something blocks the direct way. Ranging does not need it.
+    ///
+    /// Call this before you send or receive again. It also works after a
+    /// [`BadFrame::Sts`]. Without a frame, the samples mean nothing.
+    ///
+    /// # Panics
+    ///
+    /// If there are fewer than `start + samples.len()` samples: see [`Cir::len`].
+    pub async fn read_cir(
+        &mut self,
+        cir: Cir,
+        start: usize,
+        samples: &mut [CirSample],
+    ) -> Result<(), Spi, Irq> {
+        let mut place = cir.place(start..start + samples.len());
+        self.check_cir(cir).await?;
+        self.write_u16(regs::CLK_CTRL, clk_ctrl::READ_CIR).await?;
+        self.write(regs::PTR_ADDR_A, &[regs::ACC_MEM]).await?;
+        // The chip sends a byte that means nothing before the samples.
+        let mut bytes = [0; 1 + CIR_CHUNK * CirSample::BYTES];
+        for chunk in samples.chunks_mut(CIR_CHUNK) {
+            self.write_u16(regs::PTR_OFFSET_A, place).await?;
+            let bytes = &mut bytes[..1 + chunk.len() * CirSample::BYTES];
+            self.read_into(regs::INDIRECT_PTR_A, bytes).await?;
+            for (sample, bytes) in chunk
+                .iter_mut()
+                .zip(bytes[1..].chunks_exact(CirSample::BYTES))
+            {
+                *sample = CirSample::from_bytes(bytes);
+            }
+            place += chunk.len() as u16;
+        }
+        self.write_u16(regs::CLK_CTRL, clk_ctrl::AUTOMATIC).await
+    }
+
+    /// Where the chip found the first path and the strongest one in the channel
+    /// impulse response of the last received frame. Call this before you send or
+    /// receive again.
+    pub async fn cir_paths(&mut self, cir: Cir) -> Result<CirPaths, Spi, Irq> {
+        self.check_cir(cir).await?;
+        let (peak, first) = match cir {
+            Cir::Preamble => (regs::IP_DIAG_0, regs::IP_DIAG_8),
+            Cir::Sts => (regs::STS_DIAG_0, regs::STS_DIAG_8),
+        };
+        let peak = self.read_u32(peak).await?;
+        let first = self.read_u32(first).await?;
+        Ok(CirPaths::new(cir, peak, first))
+    }
+
+    async fn check_cir(&mut self, cir: Cir) -> Result<(), Spi, Irq> {
+        self.idle().await?;
+        if cir == Cir::Sts && self.config.sts.is_none() {
+            return Err(Error::StsOff);
+        }
+        Ok(())
     }
 
     /// Reads a register, for things that this driver does not support. `file` and

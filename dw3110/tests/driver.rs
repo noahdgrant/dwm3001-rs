@@ -8,8 +8,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use dw3110::{
-    Address, AntennaDelay, BadFrame, Channel, Config, DataRate, Dw3110, Error, Instant,
-    PreambleLength, Start, StsLength, Ticks, Timeout, TxPower,
+    Address, AntennaDelay, BadFrame, Channel, Cir, CirSample, Config, DataRate, Dw3110, Error,
+    Instant, PreambleLength, Start, StsLength, Ticks, Timeout, TxPower,
 };
 use embassy_futures::block_on;
 use embedded_hal::digital;
@@ -113,10 +113,28 @@ impl Chip {
     }
 
     fn get(&self, reg: (u8, u8), len: usize) -> Vec<u8> {
+        if reg == (0x1d, 0x00) {
+            return self.pointed_to(len);
+        }
         match self.memory.get(&(reg.0, 0)) {
             Some(bytes) => bytes[reg.1 as usize..][..len].to_vec(),
             None => vec![0; len],
         }
+    }
+
+    /// Reads the channel impulse response, the only thing that needs the pointer.
+    fn pointed_to(&self, len: usize) -> Vec<u8> {
+        const CLK_CTRL: (u8, u8) = (0x11, 0x04);
+        assert_eq!(self.get((0x1f, 0x04), 1), [0x15]);
+        assert_eq!(self.u16(CLK_CTRL), 0x8240);
+        let first = i32::from(self.u16((0x1f, 0x08)));
+        let mut bytes = vec![0xee];
+        for number in (first..).take(len / 6) {
+            bytes.extend(&(1000 * number - 100_000).to_le_bytes()[..3]);
+            bytes.extend(&(-number).to_le_bytes()[..3]);
+        }
+        assert_eq!(bytes.len(), len);
+        bytes
     }
 
     fn u16(&self, reg: (u8, u8)) -> u16 {
@@ -444,6 +462,63 @@ fn nothing_works_before_init() {
     assert_eq!(block_on(radio.now()), Err(Error::NotRunning));
     assert_eq!(block_on(radio.sleep()), Err(Error::NotRunning));
     assert_eq!(block_on(radio.wake()), Err(Error::NotRunning));
+}
+
+#[test]
+fn reads_the_channel_impulse_response() {
+    let (chip, mut radio) = secure_radio(StsLength::Units64, 64);
+    let mut samples = [CirSample::default(); 100];
+    for (cir, start, first) in [
+        (Cir::Preamble, 0, 0),
+        (Cir::Preamble, 916, 916),
+        (Cir::Sts, 412, 1024 + 412),
+    ] {
+        block_on(radio.read_cir(cir, start, &mut samples)).unwrap();
+        for (number, sample) in (first..).zip(samples) {
+            let (re, im) = (1000 * number - 100_000, -number);
+            assert_eq!(sample, CirSample { re, im });
+        }
+        assert_eq!(chip.0.borrow().u16((0x11, 0x04)), 0x0200);
+    }
+    assert_eq!(CirSample { re: -3, im: 4 }.magnitude(), 5.0);
+}
+
+#[test]
+#[should_panic(expected = "not that many samples")]
+fn a_channel_impulse_response_has_an_end() {
+    let (_, mut radio) = secure_radio(StsLength::Units64, 64);
+    let mut samples = [CirSample::default(); 2];
+    let _ = block_on(radio.read_cir(Cir::Sts, 511, &mut samples));
+}
+
+#[test]
+fn finds_the_paths_in_the_channel_impulse_response() {
+    let (chip, mut radio) = secure_radio(StsLength::Units64, 64);
+    {
+        // With rubbish in the other bits.
+        let mut chip = chip.0.borrow_mut();
+        let peak = |number: u32, rubbish: u32| (number << 21 | rubbish | 12345).to_le_bytes();
+        chip.set((0x0c, 0x28), &peak(745, 1 << 31));
+        chip.set(
+            (0x0c, 0x48),
+            &(0xffff_0000 | 740 << 6 | 16u32).to_le_bytes(),
+        );
+        chip.set((0x0c, 0x5c), &peak(300, 3 << 30));
+        chip.set(
+            (0x0d, 0x10),
+            &(0xffff_8000 | 299 << 6 | 32u32).to_le_bytes(),
+        );
+    }
+    let paths = block_on(radio.cir_paths(Cir::Preamble)).unwrap();
+    assert_eq!((paths.first, paths.peak), (740.25, 745));
+    let paths = block_on(radio.cir_paths(Cir::Sts)).unwrap();
+    assert_eq!((paths.first, paths.peak), (299.5, 300));
+
+    let (_, mut radio) = ready_radio(Config::default());
+    let result = block_on(radio.cir_paths(Cir::Sts));
+    assert_eq!(result, Err(Error::StsOff));
+    let result = block_on(radio.read_cir(Cir::Sts, 0, &mut []));
+    assert_eq!(result, Err(Error::StsOff));
 }
 
 #[test]
