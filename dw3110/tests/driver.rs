@@ -28,6 +28,7 @@ const SYS_ENABLE: (u8, u8) = (0x00, 0x3c);
 const SYS_STATUS: (u8, u8) = (0x00, 0x44);
 const TX_TIME: (u8, u8) = (0x00, 0x74);
 const TX_ANTD: (u8, u8) = (0x01, 0x04);
+const RDB_STATUS: (u8, u8) = (0x01, 0x24);
 const TX_POWER: (u8, u8) = (0x01, 0x0c);
 const CHAN_CTRL: (u8, u8) = (0x01, 0x14);
 const STS_CFG: (u8, u8) = (0x02, 0x00);
@@ -47,6 +48,8 @@ const SYS_STATE: (u8, u8) = (0x0f, 0x30);
 
 const OFF: u8 = 0x00;
 const TX: u8 = 0x01;
+const RX: u8 = 0x02;
+const FREE_BUFFER: u8 = 0x13;
 
 /// What the simulated chip does when it is told to send or receive.
 #[derive(Clone)]
@@ -85,6 +88,8 @@ struct Chip {
     temperature: u8,
     voltage: u8,
     air: Air,
+    /// The next frame goes into the second buffer, if the chip uses both.
+    second: bool,
 }
 
 impl Chip {
@@ -118,6 +123,7 @@ impl Chip {
             temperature: 0x75,
             voltage: 0x7c,
             air: Air::Silence,
+            second: false,
         };
         chip.reset();
         chip
@@ -227,7 +233,7 @@ impl Chip {
 
     fn write(&mut self, reg: (u8, u8), data: &[u8]) {
         match reg {
-            SYS_STATUS => {
+            SYS_STATUS | RDB_STATUS => {
                 let old = self.get(reg, data.len());
                 let new: Vec<u8> = old.iter().zip(data).map(|(o, d)| o & !d).collect();
                 self.set(reg, &new);
@@ -283,7 +289,7 @@ impl Chip {
 
     fn command(&mut self, command: u8) {
         self.commands.push(command);
-        if command == OFF {
+        if command == OFF || command == FREE_BUFFER {
             return;
         }
         // SEQ_CTRL's ATX2SLP. The chip only sleeps if no event is pending.
@@ -298,7 +304,18 @@ impl Chip {
             Air::Events(events) => self.raise(events),
             Air::Busy => self.set((0x00, 0x48), &[0, 1 << 4]),
             Air::Frame(payload) => {
-                self.set((0x12, 0), &payload);
+                let two_buffers = self.u32(SYS_CFG) & 1 << 3 == 0;
+                let second = two_buffers && self.second;
+                self.set((0x12 + u8::from(second), 0), &payload);
+                if two_buffers {
+                    let shift = if second { 4 } else { 0 };
+                    let [ready] = self.get(RDB_STATUS, 1)[..] else {
+                        unreachable!()
+                    };
+                    assert_eq!(ready >> shift & 0xf, 0, "both buffers are full");
+                    self.set(RDB_STATUS, &[ready | 0b0111 << shift]);
+                    self.second = !second;
+                }
                 self.set((0x00, 0x4c), &(payload.len() as u32 + 2).to_le_bytes());
                 self.raise(1 << 14 | 1 << 13 | 1 << 10);
                 // The chip answers with an acknowledgement, and is done at once.
@@ -1031,6 +1048,65 @@ fn receive_until_stops() {
     let result = block_on(radio.receive_until(&mut buffer, Start::Now, ready(())))
         .is_ok_and(|f| f.is_some());
     assert!(result);
+}
+
+#[test]
+fn listens_with_two_buffers() {
+    let (chip, mut radio) = ready_radio(Config::default());
+    let mut buffer = [0; 8];
+    chip.air(Air::Frame(b"one".to_vec()));
+    let mut listener = block_on(radio.listen()).unwrap();
+    // The chip receives each frame while the driver reads the one before.
+    for (now, next) in [("one", "2"), ("2", "three"), ("three", "four")] {
+        chip.air(Air::Frame(next.into()));
+        let frame = block_on(listener.next(&mut buffer)).unwrap();
+        assert_eq!(frame.payload, now.as_bytes());
+    }
+
+    chip.air(Air::Silence);
+    let result = block_on(listener.next(&mut buffer[..2]));
+    assert_eq!(result, Err(Error::BufferTooSmall(4)));
+    chip.take_commands();
+    let result = block_on(listener.next_until(&mut buffer, ready(())));
+    assert_eq!(result, Ok(None));
+    assert_eq!(chip.take_commands(), [], "the receiver stays on");
+
+    // Another call turns the receiver off, and only uses the first buffer again.
+    chip.air(Air::Frame(b"last".to_vec()));
+    for _ in 0..2 {
+        let frame = block_on(radio.receive(&mut buffer, Start::Now, None)).unwrap();
+        assert_eq!(frame.payload, b"last");
+    }
+    assert_eq!(chip.take_commands(), [OFF, RX, RX]);
+}
+
+#[test]
+fn listens_on_after_a_bad_frame() {
+    const REJECTED: u32 = 1 << 29;
+    let mut buffer = [0; 8];
+    for (config, events, error) in [
+        (
+            Config::default(),
+            1 << 15 | 1 << 13,
+            Some(BadFrame::Checksum),
+        ),
+        // For another board, or damaged.
+        (with_address(), REJECTED, None),
+        (with_address(), 1 << 15 | 1 << 13, None),
+    ] {
+        let (chip, mut radio) = ready_radio(config);
+        chip.air(Air::Events(events));
+        let mut listener = block_on(radio.listen()).unwrap();
+        chip.air(Air::Frame(b"good".to_vec()));
+        chip.take_commands();
+        if let Some(error) = error {
+            let result = block_on(listener.next(&mut buffer));
+            assert_eq!(result, Err(Error::BadFrame(error)));
+        }
+        let frame = block_on(listener.next(&mut buffer)).unwrap();
+        assert_eq!(frame.payload, b"good");
+        assert_eq!(chip.take_commands(), [RX, RX, FREE_BUFFER]);
+    }
 }
 
 #[test]

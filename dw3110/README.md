@@ -10,6 +10,7 @@ It can:
 - start sending or receiving at an exact time
 - send a frame and receive the answer straight away
 - send only if no other board starts to send
+- receive one frame while the processor still reads the one before
 - stop listening early when no answer starts
 - acknowledge frames, without the processor, and wait for an acknowledgement
 - turn the timestamps into a distance

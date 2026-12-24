@@ -1,5 +1,7 @@
 use core::fmt;
 
+use crate::regs::status;
+
 /// What went wrong.
 ///
 /// Later versions can add more, so a `match` needs a `_` arm.
@@ -77,6 +79,21 @@ pub enum BadFrame {
     /// expected one, or too weak to trust. The other board has another key or
     /// nonce, the signal is bad, or someone is attacking.
     Sts,
+}
+
+impl BadFrame {
+    /// From the events after a frame that was not good.
+    pub(crate) fn from_events(events: u32) -> Self {
+        if events & status::SFD_TIMEOUT != 0 {
+            Self::NoStart
+        } else if events & status::PHR_ERROR != 0 {
+            Self::Header
+        } else if events & status::REED_SOLOMON_ERROR != 0 {
+            Self::Payload
+        } else {
+            Self::Checksum
+        }
+    }
 }
 
 impl<Spi: fmt::Debug, Irq: fmt::Debug> fmt::Display for Error<Spi, Irq> {

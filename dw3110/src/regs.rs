@@ -35,6 +35,8 @@ pub enum Command {
     TxIfClear = 0x0b,
     TxThenRx = 0x0c,
     DelayedTxThenRx = 0x0d,
+    /// The buffer that the processor read last is free again.
+    FreeBuffer = 0x13,
 }
 
 impl Command {
@@ -67,6 +69,8 @@ pub const TX_TIME: Reg = Reg(0x00, 0x74);
 pub const TX_ANTD: Reg = Reg(0x01, 0x04);
 /// ACK_TIM: how many preamble symbols to wait before an acknowledgement.
 pub const ACK_TIM: Reg = Reg(0x01, 0x0b);
+/// Four bits for each receive buffer: see [`rdb_status`].
+pub const RDB_STATUS: Reg = Reg(0x01, 0x24);
 pub const TX_POWER: Reg = Reg(0x01, 0x0c);
 pub const CHAN_CTRL: Reg = Reg(0x01, 0x14);
 /// The STS length, in the low byte of STS_CFG.
@@ -203,7 +207,9 @@ pub const TX_SEQUENCE: Reg = Reg(0x11, 0x12);
 /// Do not turn parts of the transmitter off between pulses.
 pub const TX_SEQUENCE_OFF: u32 = 0x0d2_0874;
 pub const BIAS_CTRL: Reg = Reg(0x11, 0x1f);
-pub const RX_BUFFER: Reg = Reg(0x12, 0x00);
+/// The two receive buffers. Without double buffering, the chip only uses the first.
+pub const RX_BUFFERS: [Reg; 2] = [Reg(0x12, 0x00), Reg(0x13, 0x00)];
+pub const RX_BUFFER: Reg = RX_BUFFERS[0];
 pub const TX_BUFFER: Reg = Reg(0x14, 0x00);
 
 /// The register file with the channel impulse responses. It is too long for the
@@ -274,6 +280,8 @@ pub mod status {
     pub const REED_SOLOMON_ERROR: u32 = 1 << 16;
     pub const RX_TIMEOUT: u32 = 1 << 17;
     pub const PREAMBLE_TIMEOUT: u32 = 1 << 21;
+    /// ARFE: the filter rejected a frame.
+    pub const REJECTED: u32 = 1 << 29;
     /// CCA_FAIL, in the bits from 32 on.
     pub const CHANNEL_BUSY: u16 = 1 << 12;
     pub const SPI_READY: u32 = 1 << 23;
@@ -295,6 +303,13 @@ pub mod status {
     /// Clears every event. The first four bytes are SYS_STATUS bits 0 to 31, the
     /// others bits 32 to 47. Reserved bits stay zero.
     pub const CLEAR_ALL: [u8; 6] = [0xfe, 0xff, 0xbf, 0x3f, 0xf2, 0x1f];
+}
+
+/// RDB_STATUS bits of the first buffer. Those of the second are the next four.
+pub mod rdb_status {
+    pub const RX_GOOD: u8 = 1 << 0;
+    pub const TIMESTAMP_DONE: u8 = 1 << 2;
+    pub const ALL: u8 = 0b1111;
 }
 
 /// AON_CTRL bits.
