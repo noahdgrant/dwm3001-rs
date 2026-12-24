@@ -52,6 +52,9 @@ cargo run --release -p dwm3001c --features defmt --example uwb_tx -- --probe <VI
 between the boards. `secure_ranging_initiator` and `secure_ranging_responder` do the same, but
 protected against attackers who try to make the distance look shorter; only the responder logs it.
 
+`session_controller` and `session_controlee` measure the distance five times a second with
+[`uwb-session`](uwb-session), and both log it.
+
 `uwb_channel` logs the direct signal and the reflections in each frame from `uwb_tx`, for plotting.
 
 `match_clocks` finds the crystal trim that makes a board's clock agree with that of the board that
