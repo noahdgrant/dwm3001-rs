@@ -73,7 +73,9 @@ pub struct Config {
     /// chip start the receive timeout again.
     ///
     /// It then only receives payloads that start with a [`Header`](crate::Header)
-    /// for this address, or for [`BROADCAST`](crate::BROADCAST). It checks neither
+    /// for this address, or for [`BROADCAST`](crate::BROADCAST). See also
+    /// [`set_frame_types`](crate::Dw3110::set_frame_types) and
+    /// [`set_long_address`](crate::Dw3110::set_long_address). It checks neither
     /// who sent a frame nor whether that is true, so this does not replace
     /// [authentication](crate#secure-ranging).
     pub address: Option<Address>,

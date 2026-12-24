@@ -45,14 +45,15 @@ impl Command {
 }
 
 pub const DEV_ID: Reg = Reg(0x00, 0x00);
+/// The 64-bit address.
+pub const EUI_64: Reg = Reg(0x00, 0x04);
 /// The network in the high half, the address in the low half.
 pub const PANADR: Reg = Reg(0x00, 0x0c);
 pub const SYS_CFG: Reg = Reg(0x00, 0x10);
 /// The checksum of the last read.
 pub const SPI_RD_CRC: Reg = Reg(0x00, 0x18);
+/// The frame types that the filter lets through: a bit for each number.
 pub const FF_CFG: Reg = Reg(0x00, 0x14);
-/// Let data frames through the filter.
-pub const FF_CFG_DATA: u16 = 1 << 1;
 pub const SYS_TIME: Reg = Reg(0x00, 0x1c);
 pub const TX_FCTRL: Reg = Reg(0x00, 0x24);
 pub const DX_TIME: Reg = Reg(0x00, 0x2c);

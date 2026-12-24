@@ -17,7 +17,8 @@ It can:
 - read the channel impulse response, which shows the direct signal and its reflections
 - protect receive times from attackers with a scrambled timestamp sequence (STS)
 - send and receive frames that are only an STS, without data (SP3)
-- ignore frames for other boards, without waking the processor
+- ignore frames for other boards, without waking the processor, by their 16-bit or 64-bit
+  address and their type
 - measure its temperature, and calibrate again when that changed a lot
 - measure its supply voltage, to watch a battery
 - trim its crystal, to match the clock of another board
