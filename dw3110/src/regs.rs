@@ -65,6 +65,8 @@ pub const SYS_STATUS: Reg = Reg(0x00, 0x44);
 pub const RX_FINFO: Reg = Reg(0x00, 0x4c);
 pub const TX_TIME: Reg = Reg(0x00, 0x74);
 pub const TX_ANTD: Reg = Reg(0x01, 0x04);
+/// ACK_TIM: how many preamble symbols to wait before an acknowledgement.
+pub const ACK_TIM: Reg = Reg(0x01, 0x0b);
 pub const TX_POWER: Reg = Reg(0x01, 0x0c);
 pub const CHAN_CTRL: Reg = Reg(0x01, 0x14);
 /// The STS length, in the low byte of STS_CFG.
@@ -247,6 +249,8 @@ pub mod sys_cfg {
     /// RXAUTR: listen again after a frame that the filter rejects, or a damaged
     /// one.
     pub const KEEP_LISTENING: u32 = 1 << 10;
+    /// Send the acknowledgements that frames ask for.
+    pub const AUTO_ACK: u32 = 1 << 11;
     /// The STS goes between the start-of-frame delimiter and the header.
     pub const STS_BEFORE_HEADER: u32 = 1 << 12;
     /// The frame ends after the STS.
@@ -258,6 +262,8 @@ pub mod status {
     pub const PLL_LOCKED: u32 = 1 << 1;
     /// SPICRCE: the checksum of a write was wrong.
     pub const SPI_CHECKSUM_ERROR: u8 = 1 << 2;
+    /// AAT: the chip is sending an acknowledgement, if it is set up to do that.
+    pub const SENDING_ACK: u32 = 1 << 3;
     pub const TX_DONE: u32 = 1 << 7;
     pub const TIMESTAMP_DONE: u32 = 1 << 10;
     pub const PHR_ERROR: u32 = 1 << 12;

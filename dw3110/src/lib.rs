@@ -76,6 +76,14 @@ const CIR_CHUNK: usize = 32;
 /// The frame types that the filter lets through at first.
 const DATA_FRAMES: u16 = 1 << FrameType::Data as u16;
 
+/// The length of an acknowledgement, without its checksum.
+const ACK_LENGTH: usize = 3;
+/// How many symbols to wait before an acknowledgement, so that the other board can turn
+/// its receiver on. The manual wants at least this.
+const ACK_DELAY: u8 = 3;
+/// How long an acknowledgement may take to start.
+const ACK_WAIT: Duration = Duration::from_micros(300);
+
 /// How often to start the PLL again if it does not lock.
 const PLL_RETRIES: u8 = 2;
 
@@ -265,6 +273,10 @@ pub struct Dw3110<Spi, Irq, Delay> {
     long_address: u64,
     /// The frame types that the filter lets through.
     frame_types: u16,
+    /// What the filter is set to.
+    filter: u16,
+    /// Whether to send acknowledgements.
+    auto_ack: bool,
     /// Whether to protect the SPI bus with a checksum.
     wants_checksum: bool,
     /// Whether the chip expects it. It does not after a reset.
@@ -297,6 +309,8 @@ where
             state: State::Uninitialised,
             long_address: 0,
             frame_types: DATA_FRAMES,
+            filter: DATA_FRAMES,
+            auto_ack: false,
             wants_checksum: false,
             sends_checksum: false,
             last_read: 0,
@@ -330,6 +344,7 @@ where
         // The chip gets it from its OTP.
         self.long_address = u64::from_le_bytes(self.read(regs::EUI_64).await?);
         self.frame_types = DATA_FRAMES;
+        self.auto_ack = false;
         self.start_up().await
     }
 
@@ -387,9 +402,80 @@ where
     /// what came in.
     pub async fn set_frame_types(&mut self, types: &[FrameType]) -> Result<(), Spi, Irq> {
         self.idle().await?;
-        let types = FrameType::filter(types);
-        self.write_u16(regs::FF_CFG, types).await?;
-        self.frame_types = types;
+        self.frame_types = FrameType::filter(types);
+        self.set_filter(self.frame_types).await
+    }
+
+    /// Answers data frames and commands that ask for it with an acknowledgement, until
+    /// the next [`init`](Self::init). The chip does this by itself, when
+    /// [`receive`](Self::receive) or another call receives such a frame. That call then
+    /// returns when the acknowledgement is out.
+    ///
+    /// This only does something with a [`Config::address`]. The other board can use
+    /// [`transmit_with_ack`](Self::transmit_with_ack). The chip never acknowledges a
+    /// broadcast.
+    ///
+    /// The chip also acknowledges frames that this driver then drops, with
+    /// [`Error::BufferTooSmall`] or [`BadFrame::Timestamp`].
+    pub async fn set_auto_ack(&mut self, on: bool) -> Result<(), Spi, Irq> {
+        self.idle().await?;
+        self.auto_ack = on;
+        self.write_u32(regs::SYS_CFG, self.sys_cfg(self.format))
+            .await
+    }
+
+    /// Sends a frame and waits for its acknowledgement. Returns when the frame left the
+    /// antenna.
+    ///
+    /// The `payload` must start with a [`FrameHeader`] that has
+    /// [`request_ack`](FrameHeader::request_ack) set. The other board needs
+    /// [`set_auto_ack`](Self::set_auto_ack) and the same [`Config`].
+    ///
+    /// If this returns [`Error::NoAck`], you can send the same frame again. The other
+    /// board may then get it twice, so give new frames another
+    /// [`sequence`](FrameHeader::sequence) number.
+    ///
+    /// An acknowledgement only has that number in it. Anyone can fake one, so do not
+    /// rely on it for security.
+    ///
+    /// With [`Config::sts`], an acknowledgement has an STS as well. It counts as a frame
+    /// for [`set_sts`](Self::set_sts), on both boards.
+    pub async fn transmit_with_ack(&mut self, payload: &[u8]) -> Result<Instant, Spi, Irq> {
+        let timeout = Duration::from(self.config.frame_time(ACK_LENGTH)) + ACK_WAIT;
+        let units = self.timeout_units(Some(timeout).into())?;
+        self.prepare_transmit(payload).await?;
+        self.set_filter(FrameType::filter(&[FrameType::Ack]))
+            .await?;
+        self.set_rx_timeout(units).await?;
+        self.write_u32(regs::SYS_ENABLE, self.config.rx_events())
+            .await?;
+        self.start(Start::Now, Command::TxThenRx, Command::DelayedTxThenRx)
+            .await?;
+        match self.wait(Some(2 * FRAME_MS), pending()).await? {
+            Waited::Interrupt => {}
+            _ => return Err(Error::NoResponse),
+        }
+
+        // The time it came in does not matter, so do not check that.
+        let events = self.read_u32(regs::SYS_STATUS).await?;
+        let length = self.read_u32(regs::RX_FINFO).await? as usize & 0x3ff;
+        let ack: [u8; ACK_LENGTH] = self.read(regs::RX_BUFFER).await?;
+        let sent_at = self.read_instant(regs::TX_TIME).await?;
+        self.idle().await?;
+        let good = events & status::RX_GOOD != 0
+            && length == ACK_LENGTH + 2
+            && FrameHeader::parse(&ack).is_some_and(|(header, _)| {
+                header.frame_type == FrameType::Ack && Some(&header.sequence) == payload.get(2)
+            });
+        if good { Ok(sent_at) } else { Err(Error::NoAck) }
+    }
+
+    /// Sets which frame types the filter lets through.
+    async fn set_filter(&mut self, types: u16) -> Result<(), Spi, Irq> {
+        if self.filter != types {
+            self.write_u16(regs::FF_CFG, types).await?;
+            self.filter = types;
+        }
         Ok(())
     }
 
@@ -636,6 +722,7 @@ where
         let timeout = timeout.into();
         let units = self.timeout_units(timeout)?;
         self.prepare_transmit(payload).await?;
+        self.set_filter(self.frame_types).await?;
         self.set_rx_timeout(units).await?;
         self.write_u32(regs::SYS_ENABLE, self.config.rx_events())
             .await?;
@@ -1252,6 +1339,10 @@ where
             self.write(regs::EUI_64, &self.long_address.to_le_bytes())
                 .await?;
             self.write_u16(regs::FF_CFG, self.frame_types).await?;
+            self.filter = self.frame_types;
+            self.write(regs::ACK_TIM, &[ACK_DELAY]).await?;
+            // The chip takes the preamble length of its acknowledgements from here.
+            self.write_u32(regs::TX_FCTRL, config.tx_fctrl(0)).await?;
         }
         self.write_u32(regs::SYS_CFG, self.sys_cfg(Format::Data))
             .await?;
@@ -1392,6 +1483,7 @@ where
         self.set_format(Format::Data).await?;
         // The preamble timeout does not count the pauses.
         self.sniff(timeout.start.is_none()).await?;
+        self.set_filter(self.frame_types).await?;
         self.set_rx_timeout(units).await?;
         self.write_u32(regs::SYS_ENABLE, self.config.rx_events())
             .await?;
@@ -1404,11 +1496,13 @@ where
             Format::Data => self.config.sys_cfg(),
             Format::StsOnly => self.config.sys_cfg_sts_only(),
         };
-        if self.wants_checksum {
-            value | sys_cfg::SPI_CHECKSUM
-        } else {
-            value
-        }
+        value
+            | if self.wants_checksum {
+                sys_cfg::SPI_CHECKSUM
+            } else {
+                0
+            }
+            | if self.auto_ack { sys_cfg::AUTO_ACK } else { 0 }
     }
 
     async fn set_format(&mut self, format: Format) -> Result<(), Spi, Irq> {
@@ -1533,6 +1627,7 @@ where
             Some(Error::BadFrame(BadFrame::Checksum))
         };
         if let Some(error) = error {
+            self.finish_ack(events).await?;
             self.idle().await?;
             return Err(error);
         }
@@ -1540,10 +1635,12 @@ where
         let info = self.read_u32(regs::RX_FINFO).await?;
         let length = (info as usize & 0x3ff).saturating_sub(2);
         let Some(payload) = buffer.get_mut(..length) else {
+            self.finish_ack(events).await?;
             self.idle().await?;
             return Err(Error::BufferTooSmall(length));
         };
         self.read_into(regs::RX_BUFFER, payload).await?;
+        self.finish_ack(events).await?;
         let StsFrame {
             received_at,
             clock_offset,
@@ -1555,6 +1652,18 @@ where
             clock_offset,
             signal,
         }))
+    }
+
+    /// Waits until the acknowledgement of a received frame is out, if the chip sends one.
+    async fn finish_ack(&mut self, events: u32) -> Result<(), Spi, Irq> {
+        if !self.auto_ack || events & status::SENDING_ACK == 0 {
+            return Ok(());
+        }
+        self.write_u32(regs::SYS_ENABLE, status::TX_DONE).await?;
+        match self.wait(Some(FRAME_MS), pending()).await? {
+            Waited::Interrupt => Ok(()),
+            _ => Err(Error::NoResponse),
+        }
     }
 
     /// Reads when and how a frame came in.
