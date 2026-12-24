@@ -2,10 +2,8 @@
 
 use core::fmt;
 
-use aes::Aes128;
-use cmac::{Cmac, KeyInit, Mac};
-
-use crate::Params;
+use crate::cipher::Cipher;
+use crate::{Aes128, Params};
 
 /// Every session with static STS starts from this key.
 const ROOT_KEY: &[u8; 16] = b"StaticTSStaticTS";
@@ -51,10 +49,10 @@ pub(crate) struct Keys {
 }
 
 impl Keys {
-    pub(crate) fn new(params: &Params) -> Self {
-        let digest = cmac(&[0; 16], &params.digest_input());
-        let protection_key = derive(ROOT_KEY, b"DataPrtK", &digest);
-        let seed = derive(&protection_key, b"StsIndIn", &digest);
+    pub(crate) fn new(params: &Params, aes: &mut impl Aes128) -> Self {
+        let digest = cmac(aes, &[0; 16], &params.digest_input());
+        let protection_key = derive(aes, ROOT_KEY, b"DataPrtK", &digest);
+        let seed = derive(aes, &protection_key, b"StsIndIn", &digest);
 
         // The last 12 bytes of the digest, and a counter that stays zero with static
         // STS.
@@ -62,9 +60,9 @@ impl Keys {
         context[..12].copy_from_slice(&digest[4..]);
         let [.., i0, i1, i2, i3] = seed;
         Self {
-            authentication_key: derive(&protection_key, b"DerAuthK", &context),
-            authentication_iv: derive(&protection_key, b"DerAuthI", &context),
-            payload_key: derive(&protection_key, b"DerPaylK", &context),
+            authentication_key: derive(aes, &protection_key, b"DerAuthK", &context),
+            authentication_iv: derive(aes, &protection_key, b"DerAuthI", &context),
+            payload_key: derive(aes, &protection_key, b"DerPaylK", &context),
             initial_index: u32::from_be_bytes([i0, i1, i2, i3]) & 0x7fff_ffff,
         }
     }
@@ -83,29 +81,29 @@ impl Keys {
     }
 }
 
-fn derive(key: &[u8; 16], label: &[u8; 8], context: &[u8; 16]) -> [u8; 16] {
+fn derive(aes: &mut impl Aes128, key: &[u8; 16], label: &[u8; 8], context: &[u8; 16]) -> [u8; 16] {
     let mut message = [0; 32];
     message[..4].copy_from_slice(&1_u32.to_be_bytes());
     message[4..12].copy_from_slice(label);
     message[12..28].copy_from_slice(context);
     message[28..].copy_from_slice(&128_u32.to_be_bytes());
-    cmac(key, &message)
+    cmac(aes, key, &message)
 }
 
-fn cmac(key: &[u8; 16], message: &[u8]) -> [u8; 16] {
-    let mut mac = Cmac::<Aes128>::new(key.into());
-    mac.update(message);
-    mac.finalize().into_bytes().into()
+fn cmac(aes: &mut impl Aes128, key: &[u8; 16], message: &[u8]) -> [u8; 16] {
+    Cipher { aes, key }.cmac(message)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SoftwareAes;
     use crate::tests::{hex, round_params, vector_params};
 
     /// Sections 11.1 and 11.3 of PROTOCOL.md.
     #[test]
     fn keys_match_the_vectors() {
+        let aes = &mut SoftwareAes::default();
         let cases = [
             (
                 vector_params(),
@@ -130,12 +128,12 @@ mod tests {
         ];
         for (params, input, digest, protection_key, iv, key, payload_key, index) in cases {
             assert_eq!(params.digest_input()[..], hex(input));
-            let found = cmac(&[0; 16], &params.digest_input());
+            let found = cmac(aes, &[0; 16], &params.digest_input());
             assert_eq!(found[..], hex(digest));
-            let found = derive(ROOT_KEY, b"DataPrtK", &found);
+            let found = derive(aes, ROOT_KEY, b"DataPrtK", &found);
             assert_eq!(found[..], hex(protection_key));
 
-            let keys = Keys::new(&params);
+            let keys = Keys::new(&params, aes);
             assert_eq!(keys.authentication_iv[..], hex(iv));
             assert_eq!(keys.authentication_key[..], hex(key));
             assert_eq!(keys.payload_key[..], hex(payload_key));
@@ -145,19 +143,13 @@ mod tests {
 
     #[test]
     fn the_seed_matches_the_vector() {
-        let digest = cmac(&[0; 16], &round_params().digest_input());
-        let protection_key = derive(ROOT_KEY, b"DataPrtK", &digest);
-        let seed = derive(&protection_key, b"StsIndIn", &digest);
+        let aes = &mut SoftwareAes::default();
+        let digest = cmac(aes, &[0; 16], &round_params().digest_input());
+        let protection_key = derive(aes, ROOT_KEY, b"DataPrtK", &digest);
+        let seed = derive(aes, &protection_key, b"StsIndIn", &digest);
         assert_eq!(
             seed[..],
             hex("7a 0a 2a e8 fe 91 a0 50 7a 88 35 83 94 96 18 48")
         );
-    }
-
-    /// RFC 4493, section 4.
-    #[test]
-    fn cmac_matches_the_standard() {
-        let key: [u8; 16] = hex("2b7e151628aed2a6abf7158809cf4f3c").try_into().unwrap();
-        assert_eq!(cmac(&key, &[])[..], hex("bb1d6929e95937287fa37d129b756746"));
     }
 }

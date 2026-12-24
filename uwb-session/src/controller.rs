@@ -3,7 +3,7 @@ use core::num::NonZeroU32;
 use crate::ranging::Intervals;
 use crate::step::{Cause, End, Failure, Failures, Limits, Message, Outcome, RoundReport, Step};
 use crate::time::{Moment, Slots};
-use crate::{FrameStart, RangingResult, Rmarker, Session};
+use crate::{Aes128, FrameStart, RangingResult, Rmarker, Session, SoftwareAes};
 
 /// The device that starts each round.
 ///
@@ -15,8 +15,8 @@ use crate::{FrameStart, RangingResult, Rmarker, Session};
 /// fall behind by more than 4 seconds: the clock wraps, so a time that is long over looks
 /// like one in the future. Then make a new controller. A controlee finds it again.
 #[derive(Clone, Debug)]
-pub struct Controller {
-    session: Session,
+pub struct Controller<A = SoftwareAes> {
+    session: Session<A>,
     failures: Failures,
     /// How many rounds may still start, if there is a limit.
     rounds_left: Option<u32>,
@@ -60,9 +60,9 @@ const NEXT_ROUND: Phase = Phase::Control {
     end: None,
 };
 
-impl Controller {
+impl<A: Aes128> Controller<A> {
     /// Starts a session, with block 0 at `start`. That can be up to 4 seconds ahead.
-    pub fn new(session: Session, limits: Limits, start: FrameStart) -> Self {
+    pub fn new(session: Session<A>, limits: Limits, start: FrameStart) -> Self {
         let start = Moment::first(start.0);
         let mut controller = Self {
             session,
@@ -145,6 +145,7 @@ impl Controller {
                 cause: Cause::of(outcome),
             })
         };
+        let schedule = self.session.schedule(self.block);
         let result = match (self.phase, outcome) {
             (Phase::Finished(_), _) => return None,
             (Phase::Control { issued: false, .. }, _) => {
@@ -194,19 +195,17 @@ impl Controller {
                 }
             }
             (Phase::Final { .. }, _) => failed(Message::Final),
-            (Phase::Report(_), Outcome::Sent { .. }) => {
-                match self.session.schedule(self.block).result_slot() {
-                    Some(slot) => {
-                        self.phase = Phase::Result { slot };
-                        return None;
-                    }
-                    None => Ok(RangingResult::default()),
+            (Phase::Report(_), Outcome::Sent { .. }) => match schedule.result_slot() {
+                Some(slot) => {
+                    self.phase = Phase::Result { slot };
+                    return None;
                 }
-            }
+                None => Ok(RangingResult::default()),
+            },
             (Phase::Report(_), _) => failed(Message::Report),
             (Phase::Result { slot }, Outcome::Received { frame, .. }) => self
                 .session
-                .read_result(&self.session.schedule(self.block), slot, frame)
+                .read_result(&schedule, slot, frame)
                 .map_err(|error| Failure {
                     message: Message::Result,
                     cause: Cause::Invalid(error),

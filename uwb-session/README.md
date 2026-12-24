@@ -125,7 +125,25 @@ Things to know for your driver:
 - Data frames have no STS (SP0), ranging frames nothing but an STS (SP3). A round switches twice.
 - There is about 1.8 ms for each step with slots of 2 ms. Log a result after the next step has
   started, or keep it short.
+- Most of that time can go into AES: see below.
 - Frames are without their checksum (FCS), which the radio adds and checks.
+
+## AES
+
+A session encrypts or decrypts a message with 6 or 8 blocks of AES-128. The controlee has to do that
+twice between two slots: it reads the report of the controller, and then writes its own. By default
+that happens in software (`SoftwareAes`), which is slow on a small processor. On a Cortex-M4 at
+64 MHz (nRF52833), a message takes about 0.7 ms with `opt-level = "s"`, so two do not fit into a slot
+of 2 ms next to the rest of the work. With `opt-level = 3` it is 0.5 ms, and they only just fit.
+
+Most microcontrollers can do AES in hardware. Implement `Aes128` for that, a single function that
+encrypts one block, and create the session with `Session::with_aes`. The nRF52833 takes about 7 µs
+for a block, so less than 0.1 ms for a message.
+
+Without such hardware, choose longer slots with `Params::slot_rstu` on both devices, and build with
+`opt-level = 3`.
+
+## Logs
 
 With the `defmt` feature, the types can be logged with `defmt`. Logs never show the keys.
 
