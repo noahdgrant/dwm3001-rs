@@ -3,6 +3,7 @@ name = "dwm3001cdk"
 description = "Board support crate for the Qorvo DWM3001CDK development kit"
 version.workspace = true
 edition.workspace = true
+rust-version = "1.93"
 license.workspace = true
 repository.workspace = true
 readme = "README.md"

@@ -113,6 +113,13 @@ jobs:
       - run: cargo build --locked -p dwm3001cdk --no-default-features
       - run: cargo doc --locked --workspace --no-deps --all-features
       - run: cargo package --locked --workspace
+      - name: Each crate builds with its rust-version
+        run: |
+          crates=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | "\(.name) \(.rust_version // error("no rust-version"))"')
+          while read -r crate version; do
+            rustup toolchain install "$version" --profile minimal --target thumbv7em-none-eabihf
+            cargo "+$version" check --locked -p "$crate" --all-features
+          done <<<"$crates"
 
   ble-example:
     needs: changes

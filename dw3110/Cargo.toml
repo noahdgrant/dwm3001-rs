@@ -3,6 +3,7 @@ name = "dw3110"
 description = "Async driver for the Qorvo DW3110 UWB transceiver"
 version.workspace = true
 edition.workspace = true
+rust-version = "1.85"
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
