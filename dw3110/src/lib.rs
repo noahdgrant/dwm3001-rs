@@ -6,6 +6,7 @@ mod address;
 mod cir;
 mod config;
 mod error;
+mod pin;
 pub mod ranging;
 mod regs;
 mod signal;
@@ -27,6 +28,7 @@ pub use config::{
     AntennaDelay, Channel, Config, DataRate, PreambleCode, PreambleLength, Sfd, StsLength, TxPower,
 };
 pub use error::{BadFrame, Error};
+pub use pin::{Pin, PinMode};
 use regs::{Command, Reg, aon_cfg, aon_ctrl, clk_ctrl, otp, otp_cfg, seq_ctrl, status, sys_cfg};
 use signal::DIAGNOSTICS;
 pub use signal::Signal;
@@ -882,6 +884,46 @@ where
             .await?;
         self.write_u32(regs::RF_CTRL_MASK, blocks).await?;
         self.write_u16(regs::CLK_CTRL, clk_ctrl::TRANSMIT).await
+    }
+
+    /// Sets what one of the chip's GPIO pins does.
+    ///
+    /// The chip forgets this when it sleeps or resets.
+    pub async fn set_pin(&mut self, pin: Pin, mode: PinMode) -> Result<(), Spi, Irq> {
+        self.idle().await?;
+        // Without its clock, the chip ignores the other registers.
+        self.write(regs::CLK_CTRL_HIGH, &[regs::CLK_CTRL_HIGH_GPIO])
+            .await?;
+        let bit = 1 << pin as u8;
+        let set = |old: u16, on| if on { old | bit } else { old & !bit };
+
+        // An output gets its level first, so that it does not show the old one.
+        if let PinMode::Low | PinMode::High = mode {
+            let levels = self.read_u16(regs::GPIO_OUT).await?;
+            self.write_u16(regs::GPIO_OUT, set(levels, mode == PinMode::High))
+                .await?;
+        }
+        if mode == PinMode::Signal {
+            self.write_u16(regs::LED_CTRL, regs::LED_CTRL_BLINK).await?;
+        }
+        let shift = 3 * pin as u32;
+        let modes = self.read_u32(regs::GPIO_MODE).await? & !(0b111 << shift);
+        let directions = self.read_u16(regs::GPIO_DIR).await?;
+        self.write_u16(regs::GPIO_DIR, set(directions, mode == PinMode::Input))
+            .await?;
+        self.write_u32(
+            regs::GPIO_MODE,
+            modes | u32::from(mode == PinMode::Signal) << shift,
+        )
+        .await
+    }
+
+    /// Whether one of the chip's GPIO pins is high. This also works for outputs.
+    pub async fn pin_is_high(&mut self, pin: Pin) -> Result<bool, Spi, Irq> {
+        self.idle().await?;
+        self.write(regs::CLK_CTRL_HIGH, &[regs::CLK_CTRL_HIGH_GPIO])
+            .await?;
+        Ok(self.read_u16(regs::GPIO_RAW).await? & 1 << pin as u8 != 0)
     }
 
     /// Reads a register, for things that this driver does not support. `file` and

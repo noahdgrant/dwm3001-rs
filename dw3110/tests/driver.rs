@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use dw3110::{
     Address, AntennaDelay, BadFrame, Channel, Cir, CirSample, Config, DataRate, Dw3110, Error,
-    Instant, PreambleLength, Start, StsLength, Ticks, Timeout, TxPower,
+    Instant, Pin, PinMode, PreambleLength, Start, StsLength, Ticks, Timeout, TxPower,
 };
 use embassy_futures::block_on;
 use embedded_hal::digital;
@@ -1069,6 +1069,36 @@ fn sleeps_after_a_frame() {
     chip.air(Air::Events(1 << 7));
     block_on(radio.transmit(b"x", Start::Now)).unwrap();
     assert!(!chip.0.borrow().asleep);
+}
+
+#[test]
+fn pins_keep_out_of_each_others_way() {
+    let (chip, mut radio) = ready_radio(Config::default());
+    let registers = || {
+        let chip = chip.0.borrow();
+        assert_eq!(chip.get((0x11, 0x06), 1), [0xbd], "their clock runs");
+        let mode = chip.u32((0x05, 0x00));
+        (mode, chip.u16((0x05, 0x08)), chip.u16((0x05, 0x0c)))
+    };
+    chip.0.borrow_mut().set((0x05, 0x08), &[0xff, 0x01]);
+
+    block_on(radio.set_pin(Pin::Gpio0, PinMode::High)).unwrap();
+    assert_eq!(registers(), (0, 0x1fe, 1));
+    block_on(radio.set_pin(Pin::Gpio6, PinMode::High)).unwrap();
+    assert_eq!(registers(), (0, 0x1be, 0x41));
+    block_on(radio.set_pin(Pin::Gpio0, PinMode::Low)).unwrap();
+    assert_eq!(registers(), (0, 0x1be, 0x40));
+    block_on(radio.set_pin(Pin::Gpio3, PinMode::Signal)).unwrap();
+    assert_eq!(registers(), (1 << 9, 0x1b6, 0x40));
+    assert_eq!(chip.0.borrow().u16((0x11, 0x16)), 0x104, "blinks");
+    block_on(radio.set_pin(Pin::Gpio6, PinMode::Signal)).unwrap();
+    assert_eq!(registers(), (1 << 18 | 1 << 9, 0x1b6, 0x40));
+    block_on(radio.set_pin(Pin::Gpio3, PinMode::Input)).unwrap();
+    assert_eq!(registers(), (1 << 18, 0x1be, 0x40));
+
+    chip.0.borrow_mut().set((0x05, 0x2c), &[1 << 5, 0]);
+    assert_eq!(block_on(radio.pin_is_high(Pin::Gpio5)), Ok(true));
+    assert_eq!(block_on(radio.pin_is_high(Pin::Gpio4)), Ok(false));
 }
 
 #[test]

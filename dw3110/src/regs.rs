@@ -79,6 +79,12 @@ pub const RX_CAL: Reg = Reg(0x04, 0x0c);
 pub const RX_CAL_RESI: Reg = Reg(0x04, 0x14);
 pub const RX_CAL_RESQ: Reg = Reg(0x04, 0x1c);
 pub const RX_CAL_STS: Reg = Reg(0x04, 0x20);
+/// Three bits for each GPIO pin: 0 is a normal pin, 1 its signal.
+pub const GPIO_MODE: Reg = Reg(0x05, 0x00);
+/// A bit for each GPIO pin, as in the next two. 1 is an input.
+pub const GPIO_DIR: Reg = Reg(0x05, 0x08);
+pub const GPIO_OUT: Reg = Reg(0x05, 0x0c);
+pub const GPIO_RAW: Reg = Reg(0x05, 0x2c);
 pub const DTUNE0: Reg = Reg(0x06, 0x00);
 pub const RX_SFD_TOC: Reg = Reg(0x06, 0x02);
 pub const PRE_TOC: Reg = Reg(0x06, 0x04);
@@ -174,6 +180,13 @@ pub const TEST_CTRL: Reg = Reg(0x0f, 0x24);
 pub const TEST_CTRL_REPEAT: u32 = 1 << 4;
 pub const SYS_STATE: Reg = Reg(0x0f, 0x30);
 pub const CLK_CTRL: Reg = Reg(0x11, 0x04);
+/// The third byte of CLK_CTRL.
+pub const CLK_CTRL_HIGH: Reg = Reg(0x11, 0x06);
+/// Its reset value, with the clocks of the GPIO pins and of their LED outputs on.
+pub const CLK_CTRL_HIGH_GPIO: u8 = 0x30 | 1 << 0 | 1 << 2 | 1 << 3 | 1 << 7;
+/// BLINK_EN, and how long to blink in steps of 14 ms.
+pub const LED_CTRL: Reg = Reg(0x11, 0x16);
+pub const LED_CTRL_BLINK: u16 = 1 << 8 | 4;
 pub const SEQ_CTRL: Reg = Reg(0x11, 0x08);
 /// Bursts of listening in the first byte, the pauses between in the second.
 pub const RX_SNIFF: Reg = Reg(0x11, 0x1a);
