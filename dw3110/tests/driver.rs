@@ -465,6 +465,52 @@ fn nothing_works_before_init() {
 }
 
 #[test]
+fn repeats_a_frame() {
+    const TEST_CTRL: (u8, u8) = (0x0f, 0x24);
+    for (interval, steps) in [
+        (Ticks::from_micros(1000), 249_600 - 2),
+        (Ticks::new(0), 2),
+        (Ticks::new(u64::MAX), u32::MAX),
+    ] {
+        let (chip, mut radio) = ready_radio(Config::default());
+        // This one is on after a reset, and has to stay on.
+        chip.0.borrow_mut().set(TEST_CTRL, &[0, 0, 1 << 5, 0]);
+        block_on(radio.repeat_frame(b"hello", interval)).unwrap();
+        assert_eq!(chip.take_commands(), [0x01]);
+        {
+            let chip = chip.0.borrow();
+            assert_eq!(chip.get((0x14, 0), 5), b"hello");
+            assert_eq!(chip.u32(TX_FCTRL) & 0x3ff, 7);
+            assert_eq!(chip.u32(DX_TIME), steps);
+            assert_eq!(chip.u32(TEST_CTRL), 1 << 21 | 1 << 4);
+        }
+
+        // Only a reset ends it.
+        assert_eq!(block_on(radio.now()), Err(Error::NotRunning));
+        chip.0.borrow_mut().reset();
+        block_on(radio.init(Config::default())).unwrap();
+        assert!(block_on(radio.now()).is_ok());
+    }
+}
+
+#[test]
+fn transmits_a_carrier() {
+    for (channel, blocks) in [(Channel::Ch5, 0x0200_3c00), (Channel::Ch9, 0x0200_1c00)] {
+        let (chip, mut radio) = ready_radio(Config {
+            channel,
+            ..Config::default()
+        });
+        block_on(radio.transmit_carrier()).unwrap();
+        assert_eq!(block_on(radio.now()), Err(Error::NotRunning));
+        let chip = chip.0.borrow();
+        assert_eq!(chip.u32((0x07, 0x00)), blocks);
+        assert_eq!(chip.u32((0x07, 0x04)), blocks);
+        assert_eq!(chip.get((0x07, 0x28), 1), [8]);
+        assert_eq!(chip.u16((0x08, 0x18)), 0xf);
+    }
+}
+
+#[test]
 fn reads_the_channel_impulse_response() {
     let (chip, mut radio) = secure_radio(StsLength::Units64, 64);
     let mut samples = [CirSample::default(); 100];
