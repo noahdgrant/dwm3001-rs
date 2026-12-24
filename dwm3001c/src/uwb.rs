@@ -60,8 +60,12 @@ impl UwbResources {
     ) -> Uwb {
         let mut config = spim::Config::default();
         config.frequency = frequency;
-        let bus = Spim::new(self.spi, irqs, self.sck, self.miso, self.mosi, config);
         let cs = Output::new(self.cs, Level::High, OutputDrive::Standard);
+        let mut bus = Spim::new(self.spi, irqs, self.sck, self.miso, self.mosi, config);
+        // If the processor sleeps before the first transfer, SPIM3 only reads zeros from
+        // then on. We found this in tests. It only happens when no debugger was connected
+        // since power-up. Chip select is high, so the DW3110 ignores this byte.
+        let _ = bus.blocking_write(&[0]);
         let Ok(spi) = ExclusiveDevice::new(bus, cs, Delay);
 
         Uwb {
