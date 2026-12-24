@@ -21,6 +21,7 @@ It can:
 - measure its supply voltage, to watch a battery
 - trim its crystal, to match the clock of another board
 - change its settings without a reset, also the channel
+- use its GPIO pins, also to show on LEDs what the radio does
 - keep transmitting, for tests in a lab
 - read and write any register, for what this driver does not support
 - put the chip to sleep and wake it, which takes about 3 ms
