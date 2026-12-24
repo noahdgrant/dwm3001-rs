@@ -70,6 +70,12 @@ struct Chip {
     /// The period of the clock that runs while the chip sleeps.
     slow_clock: u16,
     timer_works: bool,
+    /// How often there was traffic on the SPI bus.
+    transfers: usize,
+    /// In which transfer to flip which bit.
+    noise: Option<(usize, usize)>,
+    /// What the driver sent in that transfer.
+    hit: Vec<u8>,
     /// How often the PLL does not lock before it does.
     pll_failures: u8,
     calibrates: bool,
@@ -101,6 +107,9 @@ impl Chip {
             aon: vec![0x40; 0x200],
             slow_clock: 1920,
             timer_works: true,
+            transfers: 0,
+            noise: None,
+            hit: Vec::new(),
             pll_failures: 0,
             calibrates: true,
             temperature: 0x75,
@@ -168,6 +177,48 @@ impl Chip {
 
     fn interrupt(&self) -> bool {
         !self.asleep && self.u32(SYS_STATUS) & self.u32(SYS_ENABLE) != 0
+    }
+
+    /// Handles all the bytes of a transfer, and returns what a read gives.
+    fn transfer(&mut self, sent: &[u8]) -> Vec<u8> {
+        self.transfers += 1;
+        let mut sent = sent.to_vec();
+        let noise = self.noise.filter(|(at, _)| *at == self.transfers);
+        if let Some((_, bit)) = noise {
+            self.hit = sent.clone();
+            sent[bit / 8 % self.hit.len()] ^= 1 << (bit % 8);
+        }
+        let checksum = self.get(SYS_CFG, 1)[0] & 1 << 6 != 0;
+        if sent[0] & 0xc0 == 0x40 {
+            let mut data = self.get(register(&sent[..2]), sent.len() - 2);
+            if checksum {
+                sent[2..].copy_from_slice(&data);
+                self.set((0x00, 0x18), &[crc8(&sent)]);
+                if let Some((_, bit)) = noise.filter(|(_, bit)| *bit >= 16) {
+                    data[bit / 8 - 2] ^= 1 << (bit % 8);
+                }
+            }
+            return data;
+        }
+        if checksum && crc8(&sent) != 0 {
+            self.raise(1 << 2);
+            // What a read that became a write gives.
+            return vec![0; sent.len() - 2];
+        }
+        sent.truncate(sent.len() - usize::from(checksum));
+        match sent[..] {
+            // A fast command that became a read, of nothing.
+            [_] if sent[0] & 0x80 == 0 => self.set((0x00, 0x18), &[0x55]),
+            [command] => {
+                assert_eq!(command & 0xc1, 0x81);
+                self.command(command >> 1 & 0x1f);
+            }
+            _ => {
+                assert_eq!(sent[0] & 0xc0, 0xc0);
+                self.write(register(&sent[..2]), &sent[2..]);
+            }
+        }
+        Vec::new()
     }
 
     fn write(&mut self, reg: (u8, u8), data: &[u8]) {
@@ -272,33 +323,38 @@ impl SpiDevice for Shared {
             }
             _ => assert!(!chip.asleep, "SPI traffic while asleep"),
         }
+        let mut sent = Vec::new();
+        for op in ops.iter() {
+            match op {
+                Operation::Write(bytes) => sent.extend_from_slice(bytes),
+                Operation::TransferInPlace(bytes) => sent.extend_from_slice(bytes),
+                Operation::Read(bytes) => sent.resize(sent.len() + bytes.len(), 0),
+                _ => panic!("unexpected transaction"),
+            }
+        }
+        let answer = chip.transfer(&sent);
         match ops {
-            [Operation::Write([command])] => {
-                assert_eq!(*command & 0xc1, 0x81);
-                chip.command(command >> 1 & 0x1f);
-            }
-            [Operation::Write(bytes)] => {
-                let (header, data) = bytes.split_at(2);
-                assert_eq!(header[0] & 0xc0, 0xc0);
-                chip.write(register(header), data);
-            }
-            [Operation::TransferInPlace(bytes)] => {
-                let (header, data) = bytes.split_at_mut(2);
-                assert_eq!(header[0] & 0xc0, 0x40);
-                data.copy_from_slice(&chip.get(register(header), data.len()));
-            }
-            [Operation::Write(header), Operation::Write(data)] => {
-                assert_eq!(header[0] & 0xc0, 0xc0);
-                chip.write(register(header), data);
-            }
-            [Operation::Write(header), Operation::Read(data)] => {
-                assert_eq!(header[0] & 0xc0, 0x40);
-                data.copy_from_slice(&chip.get(register(header), data.len()));
-            }
-            _ => panic!("unexpected transaction"),
+            [Operation::Write(_), Operation::Read(data)] => data.copy_from_slice(&answer),
+            [Operation::TransferInPlace(bytes)] => bytes[2..].copy_from_slice(&answer),
+            _ => assert_eq!(sent[0] & 0x80, 0x80),
         }
         Ok(())
     }
+}
+
+/// CRC-8 with the polynomial x⁸ + x² + x + 1.
+fn crc8(bytes: &[u8]) -> u8 {
+    let mut sum = 0u16;
+    for byte in bytes {
+        sum ^= u16::from(*byte);
+        for _ in 0..8 {
+            sum <<= 1;
+            if sum & 0x100 != 0 {
+                sum ^= 0x107;
+            }
+        }
+    }
+    sum as u8
 }
 
 /// Decodes a full address header, as in the manual's figure 3.
@@ -1099,6 +1155,65 @@ fn pins_keep_out_of_each_others_way() {
     chip.0.borrow_mut().set((0x05, 0x2c), &[1 << 5, 0]);
     assert_eq!(block_on(radio.pin_is_high(Pin::Gpio5)), Ok(true));
     assert_eq!(block_on(radio.pin_is_high(Pin::Gpio4)), Ok(false));
+}
+
+#[test]
+fn the_checksum_covers_everything() {
+    let (chip, radio) = radio(Chip::new());
+    let mut radio = radio.with_spi_checksum();
+    block_on(radio.init(Config::default())).unwrap();
+    assert_eq!(chip.0.borrow().u32(SYS_CFG), 0xc8);
+
+    let mut buffer = [0; 127];
+    chip.air(Air::Frame(vec![7; 100]));
+    let frame = block_on(radio.receive(&mut buffer, Start::Now, None)).unwrap();
+    assert_eq!(frame.payload, [7; 100]);
+    chip.air(Air::Events(1 << 7));
+    block_on(radio.transmit(&[9; 125], Start::Now)).unwrap();
+    assert_eq!(chip.0.borrow().get((0x14, 0), 125), [9; 125]);
+    block_on(radio.transmit_sts(Start::Now)).unwrap_err();
+    block_on(radio.reconfigure(Config::default())).unwrap();
+    block_on(radio.sleep()).unwrap();
+    block_on(radio.wake()).unwrap();
+    block_on(radio.transmit_then_sleep(b"x")).unwrap();
+    block_on(radio.wake()).unwrap();
+    block_on(radio.sleep_for(Duration::from_secs(1))).unwrap();
+    block_on(radio.transmit(b"x", Start::Now)).unwrap();
+}
+
+#[test]
+fn the_checksum_finds_wrong_bits() {
+    // The payload is long enough for the driver's other way to write.
+    let work = |radio: &mut Radio| block_on(radio.transmit(&[9; 20], Start::Now));
+    let start = || {
+        let (chip, radio) = radio(Chip::new());
+        let mut radio = radio.with_spi_checksum();
+        block_on(radio.init(Config::default())).unwrap();
+        chip.air(Air::Events(1 << 7));
+        (chip, radio)
+    };
+    let (chip, mut radio) = start();
+    let before = chip.0.borrow().transfers;
+    work(&mut radio).unwrap();
+    let after = chip.0.borrow().transfers;
+
+    for transfer in before + 1..=after {
+        // The bit that makes the difference between a read and a write, and one of the
+        // data. A command only has the first byte and its checksum.
+        for bit in [7, 17] {
+            let (chip, mut radio) = start();
+            chip.0.borrow_mut().noise = Some((transfer, bit));
+            match work(&mut radio) {
+                Err(error) => {
+                    assert_eq!(error, Error::SpiChecksum);
+                    assert_eq!(block_on(radio.now()), Err(Error::NotRunning));
+                }
+                // This is the driver's own check for errors. It does not matter if that
+                // goes wrong after a good write.
+                Ok(_) => assert_eq!(chip.0.borrow().hit, [0x41, 0x10, 0], "bit {bit}"),
+            }
+        }
+    }
 }
 
 #[test]

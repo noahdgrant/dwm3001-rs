@@ -258,6 +258,12 @@ pub struct Dw3110<Spi, Irq, Delay> {
     /// What the temperature sensor read at the last calibration.
     calibrated_at: u8,
     state: State,
+    /// Whether to protect the SPI bus with a checksum.
+    wants_checksum: bool,
+    /// Whether the chip expects it. It does not after a reset.
+    sends_checksum: bool,
+    /// The checksum of the last read since then.
+    last_read: u8,
 }
 
 impl<Spi, Irq, Delay> Dw3110<Spi, Irq, Delay>
@@ -282,7 +288,25 @@ where
             preamble_timeout: 0,
             calibrated_at: 0,
             state: State::Uninitialised,
+            wants_checksum: false,
+            sends_checksum: false,
+            last_read: 0,
         }
+    }
+
+    /// Protects the SPI bus with a checksum, for a long or noisy one. The bus inside a
+    /// DWM3001C is short and does not need it.
+    ///
+    /// Every call then returns [`Error::SpiChecksum`] if something went wrong on the
+    /// bus. Without this, the driver cannot tell. The first few transfers after a reset
+    /// or [`wake`](Self::wake) are not protected.
+    ///
+    /// The driver then talks to the chip two or three times as often. At 16 MHz, sending
+    /// 5 bytes takes 0.7 ms instead of 0.4 ms, and an answer at a set time needs about
+    /// 0.35 ms more. The chip allows at most 20 MHz with this.
+    pub fn with_spi_checksum(mut self) -> Self {
+        self.wants_checksum = true;
+        self
     }
 
     /// Sets up the chip.
@@ -627,7 +651,8 @@ where
         let sequence = self.read_u32(regs::SEQ_CTRL).await?;
         self.write_u32(regs::SEQ_CTRL, sequence | seq_ctrl::SLEEP_AFTER_TX)
             .await?;
-        self.command(Command::Tx).await?;
+        // Nothing may follow this: it could reach a chip that sleeps.
+        self.send(&Command::Tx.header()).await?;
 
         // The chip cannot say that it is asleep.
         let time = Duration::from(self.config.frame_time(payload.len()));
@@ -650,7 +675,7 @@ where
     async fn fall_asleep(&mut self) -> Result<(), Spi, Irq> {
         self.state = State::Asleep;
         self.write(regs::AON_CTRL, &[0]).await?;
-        self.write(regs::AON_CTRL, &[aon_ctrl::UPLOAD]).await
+        self.write_last(regs::AON_CTRL, &[aon_ctrl::UPLOAD]).await
     }
 
     /// Measures the clock that runs while the chip sleeps. Returns its period, in
@@ -1003,6 +1028,7 @@ where
 
     /// Waits until the chip has started, and checks that it did.
     async fn check_ready(&mut self) -> Result<(), Spi, Irq> {
+        self.sends_checksum = false;
         // The chip raises its interrupt line when it is ready for SPI.
         match self.wait(Some(START_UP_MS), pending()).await? {
             Waited::Interrupt => {}
@@ -1016,6 +1042,11 @@ where
         // Anything else that raises the line means that the chip was not reset.
         if self.read_u32(regs::SYS_STATUS).await? & status::SPI_READY == 0 {
             return Err(Error::NotReady);
+        }
+        if self.wants_checksum {
+            self.write_u32(regs::SYS_CFG, sys_cfg::SPI_CHECKSUM).await?;
+            self.sends_checksum = true;
+            self.last_read = 0;
         }
         Ok(())
     }
@@ -1136,7 +1167,8 @@ where
             self.write_u32(regs::PANADR, address.register()).await?;
             self.write_u16(regs::FF_CFG, regs::FF_CFG_DATA).await?;
         }
-        self.write_u32(regs::SYS_CFG, config.sys_cfg()).await?;
+        self.write_u32(regs::SYS_CFG, self.sys_cfg(Format::Data))
+            .await?;
         self.write_u16(regs::CHAN_CTRL, config.chan_ctrl()).await?;
         if let Some(length) = config.sts {
             self.write(regs::STS_LENGTH, &[length.code()]).await?;
@@ -1282,9 +1314,14 @@ where
 
     /// SYS_CFG for a format, without a receive timeout.
     fn sys_cfg(&self, format: Format) -> u32 {
-        match format {
+        let value = match format {
             Format::Data => self.config.sys_cfg(),
             Format::StsOnly => self.config.sys_cfg_sts_only(),
+        };
+        if self.wants_checksum {
+            value | sys_cfg::SPI_CHECKSUM
+        } else {
+            value
         }
     }
 
@@ -1531,36 +1568,109 @@ where
     }
 
     async fn command(&mut self, command: Command) -> Result<(), Spi, Irq> {
-        self.spi.write(&command.header()).await.map_err(Error::Spi)
+        self.send(&command.header()).await?;
+        self.check_write().await
     }
 
     /// Writes any number of bytes.
     async fn write_from(&mut self, reg: Reg, data: &[u8]) -> Result<(), Spi, Irq> {
-        self.spi
-            .transaction(&mut [Operation::Write(&reg.header(true)), Operation::Write(data)])
-            .await
-            .map_err(Error::Spi)
+        let header = reg.header(true);
+        let end;
+        let mut operations = [
+            Operation::Write(&header),
+            Operation::Write(data),
+            Operation::Write(&[]),
+        ];
+        let operations = if self.sends_checksum {
+            end = [checksum(checksum(0, &header), data)];
+            operations[2] = Operation::Write(&end);
+            &mut operations[..]
+        } else {
+            &mut operations[..2]
+        };
+        self.spi.transaction(operations).await.map_err(Error::Spi)?;
+        self.check_write().await
     }
 
     /// Reads any number of bytes.
     async fn read_into(&mut self, reg: Reg, data: &mut [u8]) -> Result<(), Spi, Irq> {
+        let header = reg.header(false);
         self.spi
-            .transaction(&mut [Operation::Write(&reg.header(false)), Operation::Read(data)])
+            .transaction(&mut [Operation::Write(&header), Operation::Read(data)])
             .await
-            .map_err(Error::Spi)
+            .map_err(Error::Spi)?;
+        self.note_read(&header, data);
+        self.check_read().await
     }
 
     /// Writes a register that is not longer than 16 bytes. One transfer is a
     /// lot faster than separate ones for the header and the data.
     async fn write(&mut self, reg: Reg, data: &[u8]) -> Result<(), Spi, Irq> {
+        self.write_last(reg, data).await?;
+        self.check_write().await
+    }
+
+    /// Like [`write`](Self::write), but does not talk to the chip after it.
+    async fn write_last(&mut self, reg: Reg, data: &[u8]) -> Result<(), Spi, Irq> {
         let mut bytes = [0; HEADER + 16];
         let (header, rest) = bytes.split_at_mut(HEADER);
         header.copy_from_slice(&reg.header(true));
         rest[..data.len()].copy_from_slice(data);
-        self.spi
-            .write(&bytes[..HEADER + data.len()])
-            .await
-            .map_err(Error::Spi)
+        self.send(&bytes[..HEADER + data.len()]).await
+    }
+
+    /// Sends a whole write or command of at most 18 bytes, and its checksum if the chip
+    /// wants one.
+    async fn send(&mut self, bytes: &[u8]) -> Result<(), Spi, Irq> {
+        let mut with_checksum = [0; HEADER + 16 + 1];
+        let bytes = if self.sends_checksum {
+            with_checksum[..bytes.len()].copy_from_slice(bytes);
+            with_checksum[bytes.len()] = checksum(0, bytes);
+            &with_checksum[..=bytes.len()]
+        } else {
+            bytes
+        };
+        self.spi.write(bytes).await.map_err(Error::Spi)
+    }
+
+    /// Asks the chip whether the last write or command came through.
+    async fn check_write(&mut self) -> Result<(), Spi, Irq> {
+        if !self.sends_checksum {
+            return Ok(());
+        }
+        // One wrong bit turns a write into a read. The chip does not mind, but this
+        // register is then not from our own last read any more.
+        let expected = self.last_read;
+        let [last_read] = self.read_unchecked(regs::SPI_RD_CRC).await?;
+        self.check(last_read == expected)?;
+        let [status] = self.read_unchecked(regs::SYS_STATUS).await?;
+        self.check(status & status::SPI_CHECKSUM_ERROR == 0)
+    }
+
+    /// Asks the chip whether the last read came through.
+    async fn check_read(&mut self) -> Result<(), Spi, Irq> {
+        if !self.sends_checksum {
+            return Ok(());
+        }
+        let expected = self.last_read;
+        let [last_read] = self.read_unchecked(regs::SPI_RD_CRC).await?;
+        self.check(last_read == expected)
+    }
+
+    /// Remembers what the chip's checksum of this read must be.
+    fn note_read(&mut self, header: &[u8], data: &[u8]) {
+        if self.sends_checksum {
+            self.last_read = checksum(checksum(0, header), data);
+        }
+    }
+
+    fn check(&mut self, good: bool) -> Result<(), Spi, Irq> {
+        if good {
+            return Ok(());
+        }
+        // Whatever the chip got instead may have changed any register.
+        self.state = State::Uninitialised;
+        Err(Error::SpiChecksum)
     }
 
     async fn write_u16(&mut self, reg: Reg, value: u16) -> Result<(), Spi, Irq> {
@@ -1573,6 +1683,12 @@ where
 
     /// Reads a register that is not longer than eight bytes.
     async fn read<const N: usize>(&mut self, reg: Reg) -> Result<[u8; N], Spi, Irq> {
+        let data = self.read_unchecked(reg).await?;
+        self.check_read().await?;
+        Ok(data)
+    }
+
+    async fn read_unchecked<const N: usize>(&mut self, reg: Reg) -> Result<[u8; N], Spi, Irq> {
         let mut bytes = [0; HEADER + 8];
         bytes[..HEADER].copy_from_slice(&reg.header(false));
         self.spi
@@ -1581,6 +1697,7 @@ where
             .map_err(Error::Spi)?;
         let mut data = [0; N];
         data.copy_from_slice(&bytes[HEADER..][..N]);
+        self.note_read(&reg.header(false), &data);
         Ok(data)
     }
 
@@ -1595,6 +1712,28 @@ where
     async fn read_instant(&mut self, reg: Reg) -> Result<Instant, Spi, Irq> {
         self.read(reg).await.map(Instant::from_le_bytes)
     }
+}
+
+/// Continues the checksum of a transfer on the SPI bus, which starts at zero: CRC-8 with
+/// the polynomial x⁸ + x² + x + 1.
+fn checksum(start: u8, bytes: &[u8]) -> u8 {
+    /// What four bits in the top half turn into. Bit by bit is several times slower.
+    const TABLE: [u8; 16] = {
+        let mut table = [0; 16];
+        let mut index = 0;
+        while index < 16 {
+            // The polynomial has no terms from x³ to x⁷, so nothing comes back in.
+            let bits = index as u8;
+            table[index] = bits << 2 ^ bits << 1 ^ bits;
+            index += 1;
+        }
+        table
+    };
+    bytes.iter().fold(start, |sum, byte| {
+        let sum = sum ^ byte;
+        let sum = sum << 4 ^ TABLE[usize::from(sum >> 4)];
+        sum << 4 ^ TABLE[usize::from(sum >> 4)]
+    })
 }
 
 /// An OTP word, or `None` if nobody wrote it.
