@@ -59,10 +59,13 @@ pub struct Config {
     /// Add a scrambled timestamp sequence (STS) of this length to every frame,
     /// and take receive times from it: see [`Dw3110::set_sts`](crate::Dw3110::set_sts).
     ///
-    /// Use a [`preamble_length`](Self::preamble_length) of 512 or more. The chip
-    /// compares the STS with the preamble, and rejects many good frames if the
-    /// preamble is short. In our tests that was up to 44 % with 64 symbols, 6 %
-    /// with 128, 3 % with 256, and 1 % with 512.
+    /// The chip can also compare the STS with the preamble. This driver turns those
+    /// two checks off, as Qorvo's does. In our tests they rejected up to 34 % of the
+    /// good frames with a [`preamble_length`](Self::preamble_length) of 64 symbols,
+    /// and 1 % with 512. Without them it was less than 0.1 %, and every frame with a
+    /// wrong key or nonce was still rejected. The checks do catch a wrong time now
+    /// and then: two in 100,000 frames, both on channel 5. So do not rely on a single
+    /// measurement.
     pub sts: Option<StsLength>,
     /// The address of this board. With one, the chip ignores frames for other
     /// boards by itself, and keeps listening. It ignores damaged frames as well,
@@ -88,9 +91,8 @@ pub enum Channel {
     ///
     /// Wi-Fi in the 6 GHz band (Wi-Fi 6E and 7) uses the same frequencies, so expect
     /// to lose some frames near an access point. In one of our tests that was 0.7 %,
-    /// most of them exactly as far apart as Wi-Fi beacons. Another 0.4 % to 5 % of the
-    /// frames had an [STS](Config::sts) that the chip rejected. On channel 9, right
-    /// before and after, both were below 0.1 %.
+    /// most of them exactly as far apart as Wi-Fi beacons. On channel 9, right before
+    /// and after, it was below 0.1 %.
     Ch5,
     /// 7987.2 MHz, which is above the Wi-Fi bands.
     #[default]

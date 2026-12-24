@@ -117,6 +117,12 @@ pub const CIA_CONF_MINIMAL: u32 = 1 << 20;
 pub const STS_MINIMUM_THRESHOLD: Reg = Reg(0x0e, 0x14);
 /// RES_B0, in the first byte of STS_CONF_1.
 pub const STS_TUNING: Reg = Reg(0x0e, 0x16);
+/// Which checks can raise a flag in [`STS_TS`]: the top half of the last byte of
+/// STS_CONF_1.
+pub const STS_CHECKS: Reg = Reg(0x0e, 0x19);
+/// STS_CQ_EN and FP_AGREED_EN, without STS_PGR_EN and STS_SS_EN. Those two compare
+/// the STS with the preamble, and reject good frames.
+pub const STS_CHECKS_ON: u8 = 1 << 5 | 1 << 4;
 pub const SYS_STATE: Reg = Reg(0x0f, 0x30);
 pub const CLK_CTRL: Reg = Reg(0x11, 0x04);
 pub const SEQ_CTRL: Reg = Reg(0x11, 0x08);

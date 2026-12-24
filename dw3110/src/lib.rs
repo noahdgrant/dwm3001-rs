@@ -599,6 +599,7 @@ where
                 .await?;
             // The manual recommends this value (section 8.2.13.40).
             self.write(regs::STS_TUNING, &[0x9b]).await?;
+            self.write(regs::STS_CHECKS, &[regs::STS_CHECKS_ON]).await?;
         }
 
         // Receiver settings for this preamble length.

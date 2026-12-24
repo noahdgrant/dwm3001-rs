@@ -62,11 +62,9 @@ with the wrong sequence, or one that is too weak to trust, gives
 # async fn example<S: SpiDevice, I: Wait, D: DelayNs>(
 #     mut radio: dw3110::Dw3110<S, I, D>, key: [u8; 16], nonce: u128,
 # ) -> Result<(), dw3110::Error<S::Error, I::Error>> {
-use dw3110::{Config, PreambleLength, Start, StsLength};
+use dw3110::{Config, Start, StsLength};
 
 let config = Config {
-    // With a shorter preamble, the chip rejects more good frames.
-    preamble_length: PreambleLength::Symbols512,
     sts: Some(StsLength::Units64),
     ..Config::default()
 };
