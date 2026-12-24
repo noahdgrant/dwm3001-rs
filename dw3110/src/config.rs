@@ -424,6 +424,14 @@ impl Channel {
         }
     }
 
+    /// For another try if the PLL did not lock. These are not in the manual.
+    pub(crate) fn pll_cfg_retry(self) -> u16 {
+        match self {
+            Channel::Ch5 => 0x1f39,
+            Channel::Ch9 => 0x0f39,
+        }
+    }
+
     /// Receiver gain table (table 24).
     pub(crate) fn gain_table(self) -> [u32; 7] {
         match self {

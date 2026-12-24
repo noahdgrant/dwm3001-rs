@@ -58,6 +58,9 @@ const DEGREES_PER_STEP: f32 = 1.05;
 /// 20 °C in steps of the temperature sensor.
 const RECALIBRATE_STEPS: u8 = 19;
 
+/// How often to start the PLL again if it does not lock.
+const PLL_RETRIES: u8 = 2;
+
 /// When to start sending or receiving.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -631,13 +634,32 @@ where
         self.write(regs::RF_TX_CTRL_1, &[0x0e]).await?;
         self.write_u32(regs::RF_TX_CTRL_2, config.channel.rf_tx_ctrl_2())
             .await?;
-        self.write_u16(regs::PLL_CFG, config.channel.pll_cfg())
-            .await?;
         self.write(regs::LDO_RLOAD, &[0x14]).await
     }
 
     /// Starts the PLL, which takes the chip from IDLE_RC to IDLE_PLL.
     async fn lock_pll(&mut self) -> Result<(), Spi, Irq> {
+        let channel = self.config.channel;
+        self.write_u16(regs::PLL_CFG, channel.pll_cfg()).await?;
+        if self.try_lock_pll().await? {
+            return Ok(());
+        }
+        // According to Qorvo, some chips need other settings at -30 °C and below.
+        self.write(regs::PLL_CAL_HIGH, &[regs::PLL_CAL_WATCHDOG])
+            .await?;
+        self.write_u16(regs::PLL_CFG, channel.pll_cfg_retry())
+            .await?;
+        for _ in 0..PLL_RETRIES {
+            self.stop_pll().await?;
+            if self.try_lock_pll().await? {
+                return Ok(());
+            }
+        }
+        Err(Error::PllUnlocked)
+    }
+
+    /// Starts the PLL once, and returns whether it locked.
+    async fn try_lock_pll(&mut self) -> Result<bool, Spi, Irq> {
         self.write_u32(regs::SYS_STATUS, status::PLL_LOCKED).await?;
         self.write_u16(regs::CLK_CTRL, clk_ctrl::AUTOMATIC).await?;
         // Calibrate (bit 8), with the lock delay that the manual recommends.
@@ -649,10 +671,10 @@ where
         for _ in 0..20 {
             self.delay.delay_us(50).await;
             if self.read_u32(regs::SYS_STATUS).await? & status::PLL_LOCKED != 0 {
-                return Ok(());
+                return Ok(true);
             }
         }
-        Err(Error::PllUnlocked)
+        Ok(false)
     }
 
     /// Calibrates the receiver (section 8.2.5.2). It needs three regulators that
