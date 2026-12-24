@@ -34,7 +34,7 @@ pub enum Error<Spi, Irq> {
     /// The received payload does not fit in the buffer. This is its length.
     BufferTooSmall(usize),
     /// The chip cannot time this long. The limit is about 1.07 seconds for a frame,
-    /// and 533 ms or more for its start.
+    /// 533 ms or more for its start, and at least two hours to sleep.
     TimeoutTooLong,
     /// The start time was too close or already over. Nothing was sent.
     StartPassed,

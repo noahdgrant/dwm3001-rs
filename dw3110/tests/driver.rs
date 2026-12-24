@@ -38,12 +38,14 @@ const DTUNE0: (u8, u8) = (0x06, 0x00);
 const RX_SFD_TOC: (u8, u8) = (0x06, 0x02);
 const PRE_TOC: (u8, u8) = (0x06, 0x04);
 const AON_CTRL: (u8, u8) = (0x0a, 0x04);
+const AON_CFG: (u8, u8) = (0x0a, 0x14);
 const IP_TS: (u8, u8) = (0x0c, 0x00);
 const STS_TS: (u8, u8) = (0x0c, 0x08);
 const RX_ANTD: (u8, u8) = (0x0e, 0x00);
 const SYS_STATE: (u8, u8) = (0x0f, 0x30);
 
 const OFF: u8 = 0x00;
+const TX: u8 = 0x01;
 
 /// What the simulated chip does when it is told to send or receive.
 #[derive(Clone)]
@@ -61,6 +63,11 @@ struct Chip {
     otp: HashMap<u16, u32>,
     commands: Vec<u8>,
     asleep: bool,
+    /// The memory that the chip keeps while it sleeps.
+    aon: Vec<u8>,
+    /// The period of the clock that runs while the chip sleeps.
+    slow_clock: u16,
+    timer_works: bool,
     /// How often the PLL does not lock before it does.
     pll_failures: u8,
     calibrates: bool,
@@ -88,6 +95,9 @@ impl Chip {
             ]),
             commands: Vec::new(),
             asleep: false,
+            aon: vec![0x40; 0x200],
+            slow_clock: 1920,
+            timer_works: true,
             pll_failures: 0,
             calibrates: true,
             temperature: 0x75,
@@ -189,7 +199,25 @@ impl Chip {
                     self.set((0x08, 0x08), &[self.voltage, self.temperature]);
                 }
             }
-            AON_CTRL if data[0] == 2 => self.asleep = true,
+            AON_CTRL => {
+                let address = usize::from(self.u16((0x0a, 0x0c)));
+                match data[0] {
+                    0 | 0x80 => {}
+                    0x02 => {
+                        assert_eq!(self.get(AON_CFG, 1)[0] & 0x09, 0x09);
+                        self.asleep = true;
+                    }
+                    0x88 => self.set((0x0a, 0x08), &[self.aon[address]]),
+                    0xb0 => {
+                        self.aon[address] = self.get((0x0a, 0x10), 1)[0];
+                        if (address, self.aon[address]) == (0x104, 0x44) {
+                            let period = self.slow_clock.to_le_bytes();
+                            self.aon[0x10e..0x110].copy_from_slice(&period);
+                        }
+                    }
+                    other => panic!("AON_CTRL = {other:#x}"),
+                }
+            }
             _ => self.set(reg, data),
         }
     }
@@ -197,6 +225,13 @@ impl Chip {
     fn command(&mut self, command: u8) {
         self.commands.push(command);
         if command == OFF {
+            return;
+        }
+        // SEQ_CTRL's ATX2SLP. The chip only sleeps if no event is pending.
+        if self.get((0x11, 0x09), 1)[0] & 1 << 3 != 0 {
+            assert_eq!(self.get(AON_CFG, 1), [0x09]);
+            assert!(!self.interrupt());
+            self.asleep = true;
             return;
         }
         match self.air.clone() {
@@ -277,6 +312,12 @@ impl digital::ErrorType for Shared {
 
 impl Wait for Shared {
     async fn wait_for_high(&mut self) -> Result<(), Infallible> {
+        {
+            let mut chip = self.0.borrow_mut();
+            if chip.asleep && chip.timer_works && chip.get(AON_CFG, 1)[0] & 2 != 0 {
+                chip.reset();
+            }
+        }
         if !self.0.borrow().interrupt() {
             pending::<()>().await;
         }
@@ -960,6 +1001,66 @@ fn sleep_and_wake() {
     assert_eq!(chip.0.borrow().u16(TX_ANTD), 0x4009, "set up again");
     chip.air(Air::Events(1 << 7));
     block_on(radio.transmit(b"x", Start::Now)).unwrap();
+}
+
+#[test]
+fn sleeps_for_a_set_time() {
+    let (chip, mut radio) = ready_radio(Config::default());
+    // 20 kHz, as in the manual's example.
+    for (time, steps) in [
+        (Duration::from_millis(4920), 24),
+        (Duration::ZERO, 1),
+        (Duration::from_millis(300), 1),
+        (Duration::from_millis(310), 2),
+        (Duration::from_secs(13_421), 65_532),
+    ] {
+        block_on(radio.sleep_for(time)).unwrap();
+        let chip = chip.0.borrow();
+        let set = u16::from_le_bytes([chip.aon[0x102], chip.aon[0x103]]);
+        assert_eq!(set, steps, "{time:?}");
+        assert_eq!(chip.aon[0x104], 0x40, "as it was");
+        assert_eq!(chip.u16(TX_ANTD), 0x4009, "set up again");
+    }
+    let result = block_on(radio.sleep_for(Duration::from_secs(13_500)));
+    assert_eq!(result, Err(Error::TimeoutTooLong));
+    chip.air(Air::Events(1 << 7));
+    block_on(radio.transmit(b"x", Start::Now)).unwrap();
+
+    chip.0.borrow_mut().slow_clock = 0;
+    let result = block_on(radio.sleep_for(Duration::from_secs(1)));
+    assert_eq!(result, Err(Error::NoResponse));
+}
+
+#[test]
+fn wakes_a_chip_whose_timer_did_not() {
+    let (chip, mut radio) = ready_radio(Config::default());
+    chip.0.borrow_mut().timer_works = false;
+    let result = block_on(radio.sleep_for(Duration::from_secs(1)));
+    assert_eq!(result, Err(Error::NoResponse));
+    assert!(chip.0.borrow().asleep);
+    block_on(radio.wake()).unwrap();
+
+    // The same as if the call was dropped, and the chip then woke up by itself.
+    let _ = block_on(radio.sleep_for(Duration::from_secs(1)));
+    chip.0.borrow_mut().reset();
+    block_on(radio.wake()).unwrap();
+    assert_eq!(chip.0.borrow().u16(TX_ANTD), 0x4009, "set up again");
+}
+
+#[test]
+fn sleeps_after_a_frame() {
+    let (chip, mut radio) = ready_radio(Config::default());
+    chip.take_commands();
+    block_on(radio.transmit_then_sleep(b"x")).unwrap();
+    assert_eq!(chip.take_commands(), [TX]);
+    assert!(chip.0.borrow().asleep);
+    assert_eq!(chip.0.borrow().get((0x14, 0), 1), b"x");
+    assert_eq!(block_on(radio.now()), Err(Error::NotRunning));
+
+    block_on(radio.wake()).unwrap();
+    chip.air(Air::Events(1 << 7));
+    block_on(radio.transmit(b"x", Start::Now)).unwrap();
+    assert!(!chip.0.borrow().asleep);
 }
 
 #[test]
