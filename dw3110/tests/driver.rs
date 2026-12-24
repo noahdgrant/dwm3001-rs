@@ -8,8 +8,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use dw3110::{
-    Address, AntennaDelay, BadFrame, Channel, Cir, CirSample, Config, DataRate, Dw3110, Error,
-    FrameType, Instant, Pin, PinMode, PreambleLength, Start, StsLength, Ticks, Timeout, TxPower,
+    Address, AntennaDelay, BadFrame, Channel, Cir, CirSample, Config, DataRate, Device, Dw3110,
+    Error, FrameHeader, FrameType, Instant, Pin, PinMode, PreambleLength, Start, StsLength, Ticks,
+    Timeout, TxPower,
 };
 use embassy_futures::block_on;
 use embedded_hal::digital;
@@ -300,6 +301,10 @@ impl Chip {
                 self.set((0x12, 0), &payload);
                 self.set((0x00, 0x4c), &(payload.len() as u32 + 2).to_le_bytes());
                 self.raise(1 << 14 | 1 << 13 | 1 << 10);
+                // The chip answers with an acknowledgement, and is done at once.
+                if self.u32(SYS_CFG) & 1 << 11 != 0 && payload[0] & 1 << 5 != 0 {
+                    self.raise(1 << 3 | 1 << 7);
+                }
             }
         }
     }
@@ -610,7 +615,7 @@ fn reconfigure_is_like_init() {
     // Registers that nothing uses while a setting is off, that every call sets, or that
     // only start something.
     let ignored = |config: &Config, (file, offset): (u8, usize)| match (file, offset) {
-        (0x00, 0x0c..0x10 | 0x14..0x16) => config.address.is_none(),
+        (0x00, 0x0c..0x10 | 0x14..0x16 | 0x24..0x28) | (0x01, 0x0b) => config.address.is_none(),
         // The old key, which the driver does not use again.
         (0x02, 0x04..) => true,
         (0x02, _) | (0x0e, 0x14..0x1a) => config.sts.is_none(),
@@ -1283,6 +1288,79 @@ fn the_filter_settings_stay_until_init() {
     chip.0.borrow_mut().reset();
     block_on(radio.init(config)).unwrap();
     assert_eq!(radio.long_address(), 0);
+    assert_eq!(chip.0.borrow().u16(FF_CFG), 1 << 1);
+}
+
+fn with_address() -> Config {
+    Config {
+        address: Some(Address {
+            network: 0x1234,
+            device: 1,
+        }),
+        ..Config::default()
+    }
+}
+
+#[test]
+fn waits_until_the_acknowledgement_is_out() {
+    let (chip, mut radio) = ready_radio(with_address());
+    let mut header = FrameHeader::data(0x1234, Device::Short(1), Device::Short(2));
+    header.request_ack = true;
+    let mut frame = [0; 9];
+    header.write_to(&mut frame);
+    chip.air(Air::Frame(frame.to_vec()));
+    let mut buffer = [0; 20];
+
+    block_on(radio.receive(&mut buffer, Start::Now, None)).unwrap();
+    assert_ne!(chip.0.borrow().u32(SYS_ENABLE), 1 << 7, "off at first");
+
+    block_on(radio.set_auto_ack(true)).unwrap();
+    for buffer in [&mut buffer[..], &mut []] {
+        let result = block_on(radio.receive(buffer, Start::Now, None));
+        assert!(matches!(result, Ok(_) | Err(Error::BufferTooSmall(9))));
+        assert_eq!(chip.0.borrow().u32(SYS_ENABLE), 1 << 7);
+    }
+
+    // The preamble of an acknowledgement is as long as set here.
+    block_on(radio.sleep()).unwrap();
+    block_on(radio.wake()).unwrap();
+    let chip = chip.0.borrow();
+    assert_ne!(chip.u32(SYS_CFG) & 1 << 11, 0);
+    assert_ne!(chip.u32(TX_FCTRL), 0);
+}
+
+#[test]
+fn transmit_with_ack_checks_the_answer() {
+    const FF_CFG: (u8, u8) = (0x00, 0x14);
+    let (chip, mut radio) = ready_radio(with_address());
+    let mut header = FrameHeader::data(0x1234, Device::Short(2), Device::Short(1));
+    header.request_ack = true;
+    header.sequence = 7;
+    let mut frame = [0; 9];
+    header.write_to(&mut frame);
+
+    chip.0.borrow_mut().set(TX_TIME, &[5, 0, 0, 0, 0]);
+    chip.take_commands();
+    for (answer, expected) in [
+        (vec![0x02, 0, 7], Ok(Instant::from_ticks(5))),
+        // More data follows.
+        (vec![0x12, 0, 7], Ok(Instant::from_ticks(5))),
+        (vec![0x02, 0, 8], Err(Error::NoAck)),
+        (vec![0x01, 0, 7], Err(Error::NoAck)),
+        (vec![0x02, 0, 7, 0], Err(Error::NoAck)),
+    ] {
+        chip.air(Air::Frame(answer));
+        assert_eq!(block_on(radio.transmit_with_ack(&frame)), expected);
+        assert_eq!(chip.0.borrow().u16(FF_CFG), 1 << 2);
+    }
+    assert_eq!(chip.take_commands()[0], 0x0c);
+    chip.air(Air::Events(1 << 17));
+    let result = block_on(radio.transmit_with_ack(&frame));
+    assert_eq!(result, Err(Error::NoAck));
+
+    // The next call must let data frames through again.
+    chip.air(Air::Frame(frame.to_vec()));
+    block_on(radio.receive(&mut [0; 9], Start::Now, None)).unwrap();
     assert_eq!(chip.0.borrow().u16(FF_CFG), 1 << 1);
 }
 

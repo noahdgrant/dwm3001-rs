@@ -46,6 +46,8 @@ pub enum Error<Spi, Irq> {
     ChannelBusy,
     /// No frame came in time.
     Timeout,
+    /// No acknowledgement came. The other board may still have received the frame.
+    NoAck,
     /// A frame came in damaged, or noise looked like one.
     BadFrame(BadFrame),
     /// The chip stopped answering. Reset it and call
@@ -94,6 +96,7 @@ impl<Spi: fmt::Debug, Irq: fmt::Debug> fmt::Display for Error<Spi, Irq> {
             Error::BufferTooSmall(n) => write!(f, "the buffer is too small for {n} bytes"),
             Error::TimeoutTooLong => f.write_str("the timeout is too long"),
             Error::StartPassed => f.write_str("the start time has passed"),
+            Error::NoAck => f.write_str("no acknowledgement came"),
             Error::ChannelBusy => f.write_str("another board was sending"),
             Error::Timeout => f.write_str("no frame came in time"),
             Error::BadFrame(e) => write!(f, "bad frame: {e:?}"),
