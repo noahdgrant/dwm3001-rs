@@ -6,6 +6,7 @@ mod address;
 mod cir;
 mod config;
 mod error;
+mod listen;
 mod pin;
 pub mod ranging;
 mod regs;
@@ -28,6 +29,7 @@ pub use config::{
     AntennaDelay, Channel, Config, DataRate, PreambleCode, PreambleLength, Sfd, StsLength, TxPower,
 };
 pub use error::{BadFrame, Error};
+pub use listen::Listener;
 pub use pin::{Pin, PinMode};
 use regs::{Command, Reg, aon_cfg, aon_ctrl, clk_ctrl, otp, otp_cfg, seq_ctrl, status, sys_cfg};
 use signal::DIAGNOSTICS;
@@ -231,6 +233,8 @@ impl Calibration {
 enum Format {
     /// A header and a payload, after the STS if there is one.
     Data,
+    /// The same, received into the two buffers in turn.
+    DataTwoBuffers,
     /// Nothing after the STS (SP3).
     StsOnly,
 }
@@ -416,7 +420,8 @@ where
     /// broadcast.
     ///
     /// The chip also acknowledges frames that this driver then drops, with
-    /// [`Error::BufferTooSmall`] or [`BadFrame::Timestamp`].
+    /// [`Error::BufferTooSmall`] or [`BadFrame::Timestamp`]. It acknowledges none for a
+    /// [`Listener`].
     pub async fn set_auto_ack(&mut self, on: bool) -> Result<(), Spi, Irq> {
         self.idle().await?;
         self.auto_ack = on;
@@ -1494,15 +1499,21 @@ where
     fn sys_cfg(&self, format: Format) -> u32 {
         let value = match format {
             Format::Data => self.config.sys_cfg(),
+            // The chip would not listen again by itself: see `Listener`.
+            Format::DataTwoBuffers => {
+                self.config.sys_cfg() & !(sys_cfg::DISABLE_DOUBLE_BUFFER | sys_cfg::KEEP_LISTENING)
+            }
             Format::StsOnly => self.config.sys_cfg_sts_only(),
         };
+        // With two buffers, the receiver goes on again before an acknowledgement is out.
+        let auto_ack = self.auto_ack && format != Format::DataTwoBuffers;
         value
             | if self.wants_checksum {
                 sys_cfg::SPI_CHECKSUM
             } else {
                 0
             }
-            | if self.auto_ack { sys_cfg::AUTO_ACK } else { 0 }
+            | if auto_ack { sys_cfg::AUTO_ACK } else { 0 }
     }
 
     async fn set_format(&mut self, format: Format) -> Result<(), Spi, Irq> {
@@ -1617,14 +1628,8 @@ where
             || self.config.address.is_some()
         {
             Some(Error::Timeout)
-        } else if events & status::SFD_TIMEOUT != 0 {
-            Some(Error::BadFrame(BadFrame::NoStart))
-        } else if events & status::PHR_ERROR != 0 {
-            Some(Error::BadFrame(BadFrame::Header))
-        } else if events & status::REED_SOLOMON_ERROR != 0 {
-            Some(Error::BadFrame(BadFrame::Payload))
         } else {
-            Some(Error::BadFrame(BadFrame::Checksum))
+            Some(Error::BadFrame(BadFrame::from_events(events)))
         };
         if let Some(error) = error {
             self.finish_ack(events).await?;
@@ -1632,8 +1637,7 @@ where
             return Err(error);
         }
 
-        let info = self.read_u32(regs::RX_FINFO).await?;
-        let length = (info as usize & 0x3ff).saturating_sub(2);
+        let length = self.received_length().await?;
         let Some(payload) = buffer.get_mut(..length) else {
             self.finish_ack(events).await?;
             self.idle().await?;
@@ -1666,8 +1670,22 @@ where
         }
     }
 
-    /// Reads when and how a frame came in.
+    /// How long the payload of the received frame is.
+    async fn received_length(&mut self) -> Result<usize, Spi, Irq> {
+        let info = self.read_u32(regs::RX_FINFO).await?;
+        Ok((info as usize & 0x3ff).saturating_sub(2))
+    }
+
+    /// Reads when and how a frame came in, and ends the reception.
     async fn finish_arrival(&mut self) -> Result<StsFrame, Spi, Irq> {
+        let arrival = self.read_arrival().await?;
+        self.finish().await?;
+        arrival.map_err(Error::BadFrame)
+    }
+
+    /// Reads when and how a frame came in. The inner error is a time that the chip
+    /// doesn't trust.
+    async fn read_arrival(&mut self) -> Result<core::result::Result<StsFrame, BadFrame>, Spi, Irq> {
         let (time, problem) = match self.config.sts {
             None => {
                 let [time @ .., _, _, flags] = self.read::<8>(regs::IP_TS).await?;
@@ -1687,14 +1705,13 @@ where
         let clock_offset =
             ClockOffset::from_register(u16::from_le_bytes([diagnostics[0], diagnostics[1]]));
         let signal = Signal::new(&diagnostics, self.read_u32(regs::DGC_DBG).await?);
-        self.finish().await?;
-        if let Some(problem) = problem {
-            return Err(Error::BadFrame(problem));
-        }
-        Ok(StsFrame {
-            received_at,
-            clock_offset,
-            signal,
+        Ok(match problem {
+            Some(problem) => Err(problem),
+            None => Ok(StsFrame {
+                received_at,
+                clock_offset,
+                signal,
+            }),
         })
     }
 
