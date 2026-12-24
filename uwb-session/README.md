@@ -13,8 +13,8 @@ This is an early version, and not on crates.io.
 
 - It covers one controller and one controlee, double-sided two-way ranging with a deferred
   report, static STS, and no round hopping.
-- It was only tested with a simulator so far: not with radios, and not with the devices of other
-  makers.
+- It was tested with a simulator and between two DWM3001C boards, but not yet with the devices of
+  other makers.
 - It is not certified by FiRa, and this project is not affiliated with the FiRa Consortium.
 
 ## Security
@@ -138,7 +138,8 @@ of 2 ms next to the rest of the work. With `opt-level = 3` it is 0.5 ms, and the
 
 Most microcontrollers can do AES in hardware. Implement `Aes128` for that, a single function that
 encrypts one block, and create the session with `Session::with_aes`. The nRF52833 takes about 7 µs
-for a block, so less than 0.1 ms for a message.
+for a block, so less than 0.1 ms for a message. The `session_controller` and `session_controlee`
+examples of the `dwm3001c` crate do this, with a real radio.
 
 Without such hardware, choose longer slots with `Params::slot_rstu` on both devices, and build with
 `opt-level = 3`.

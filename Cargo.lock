@@ -408,6 +408,7 @@ dependencies = [
  "embedded-hal-async",
  "embedded-hal-bus",
  "panic-probe",
+ "uwb-session",
 ]
 
 [[package]]

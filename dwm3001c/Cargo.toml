@@ -9,6 +9,8 @@ repository.workspace = true
 readme = "README.md"
 keywords = ["embassy", "nrf52833", "qorvo", "uwb", "dwm3001c"]
 categories = ["embedded", "hardware-support", "no-std", "asynchronous"]
+# They need `uwb-session`, which is not on crates.io yet.
+exclude = ["examples/session_*.rs", "examples/common/ecb.rs", "examples/common/session.rs"]
 
 [package.metadata.docs.rs]
 targets = ["thumbv7em-none-eabihf"]
@@ -35,10 +37,12 @@ defmt = "1.0.1"
 defmt-rtt = "1.0.0"
 dw3110 = { path = "../dw3110", version = "0.2.0", features = ["defmt"] }
 embassy-executor = { version = "0.10.0", features = ["defmt", "executor-thread", "platform-cortex-m"] }
-embassy-nrf = { version = "0.11.0", features = ["defmt"] }
+embassy-nrf = { version = "0.11.0", features = ["defmt", "unstable-pac"] }
 embassy-time = { version = "0.5.1", features = ["defmt-timestamp-uptime"] }
 embedded-hal-bus = { version = "0.3.0", features = ["defmt-03"] }
 panic-probe = { version = "1.0.0", features = ["print-defmt"] }
+# Not on crates.io yet. Without a version, `cargo publish` leaves this out.
+uwb-session = { path = "../uwb-session", features = ["defmt"] }
 
 [features]
 default = ["memory-x", "nfc-pins-as-gpio"]
