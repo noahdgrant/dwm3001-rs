@@ -17,6 +17,7 @@ It can:
 - send and receive frames that are only an STS, without data (SP3)
 - ignore frames for other boards, without waking the processor
 - measure its temperature, and calibrate again when that changed a lot
+- read and write any register, for what this driver does not support
 - put the chip to sleep and wake it, which takes about 3 ms
 - use less power while it waits for a frame
 

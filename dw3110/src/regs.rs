@@ -5,6 +5,13 @@
 pub struct Reg(pub u8, pub u8);
 
 impl Reg {
+    /// Panics if the file or the offset does not fit in the header.
+    pub const fn checked(file: u8, offset: u8) -> Self {
+        assert!(file <= 0x1f, "there is no such register file");
+        assert!(offset <= 0x7f, "the offset is too high");
+        Reg(file, offset)
+    }
+
     /// The two header bytes that start a read or write of this register
     /// (section 2.3.1.2, "full addressed transaction").
     pub const fn header(self, write: bool) -> [u8; 2] {

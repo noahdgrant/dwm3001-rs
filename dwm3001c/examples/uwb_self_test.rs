@@ -58,6 +58,7 @@ async fn check(radio: &mut Radio, reset: &mut UwbReset, config: Config) {
     unwrap!(radio.init(config).await);
     info!("  init: {} us", begin.elapsed().as_micros());
 
+    check_registers(radio).await;
     check_clock(radio).await;
     check_transmit(radio, &config).await;
     check_receive(radio).await;
@@ -73,6 +74,18 @@ async fn check(radio: &mut Radio, reset: &mut UwbReset, config: Config) {
     check_clock(radio).await;
     check_transmit(radio, &config).await;
     check_receive(radio).await;
+}
+
+/// What goes into the chip's scratch memory must come out again.
+async fn check_registers(radio: &mut Radio) {
+    const SCRATCH_RAM: u8 = 0x16;
+    let written: [u8; 127] = core::array::from_fn(|i| i as u8 ^ 0xa5);
+    unwrap!(radio.write_register(SCRATCH_RAM, 0, &written).await);
+    let mut read = [0; 127];
+    unwrap!(radio.read_register(SCRATCH_RAM, 0, &mut read).await);
+    assert_eq!(read, written);
+    unwrap!(radio.read_register(SCRATCH_RAM, 100, &mut read[..2]).await);
+    assert_eq!(read[..2], written[100..102]);
 }
 
 /// The chip's clock must agree with the MCU's.

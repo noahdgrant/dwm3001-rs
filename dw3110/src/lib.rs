@@ -528,6 +528,49 @@ where
         Ok(true)
     }
 
+    /// Reads a register, for things that this driver does not support. `file` and
+    /// `offset` are as in chapter 8 of the DW3000 User Manual: 0x07:48 is file 0x07
+    /// and offset 0x48. The lowest byte comes first.
+    ///
+    /// This can also read what the chip measured for the last frame, as long as you
+    /// call it before you send or receive again.
+    ///
+    /// # Panics
+    ///
+    /// If `file` is above 0x1f or `offset` above 0x7f. The manual says how to reach
+    /// further into a long register file, through its registers 1F:04 and 1F:08.
+    pub async fn read_register(
+        &mut self,
+        file: u8,
+        offset: u8,
+        data: &mut [u8],
+    ) -> Result<(), Spi, Irq> {
+        let reg = Reg::checked(file, offset);
+        self.idle().await?;
+        self.read_into(reg, data).await
+    }
+
+    /// Writes a register: see [`read_register`](Self::read_register).
+    ///
+    /// The driver does not know about the change. It may write the same register
+    /// later, or rely on what it wrote before, so other calls can stop working.
+    /// [`init`](Self::init) and [`wake`](Self::wake) set the chip up again: repeat
+    /// your changes after them.
+    ///
+    /// # Panics
+    ///
+    /// Like [`read_register`](Self::read_register).
+    pub async fn write_register(
+        &mut self,
+        file: u8,
+        offset: u8,
+        data: &[u8],
+    ) -> Result<(), Spi, Irq> {
+        let reg = Reg::checked(file, offset);
+        self.idle().await?;
+        self.write_from(reg, data).await
+    }
+
     /// Reads the temperature sensor.
     async fn read_temperature(&mut self) -> Result<u8, Spi, Irq> {
         self.write(regs::SAR_TEST, &[regs::SAR_TEST_TEMPERATURE])
@@ -812,13 +855,7 @@ where
         self.prepare().await?;
         self.set_format(Format::Data).await?;
         self.sniff(false).await?;
-        self.spi
-            .transaction(&mut [
-                Operation::Write(&regs::TX_BUFFER.header(true)),
-                Operation::Write(payload),
-            ])
-            .await
-            .map_err(Error::Spi)?;
+        self.write_from(regs::TX_BUFFER, payload).await?;
         // The chip adds the two checksum bytes.
         let control = self.config.tx_fctrl(payload.len() as u16 + 2);
         self.write_u32(regs::TX_FCTRL, control).await
@@ -976,13 +1013,7 @@ where
             self.idle().await?;
             return Err(Error::BufferTooSmall(length));
         };
-        self.spi
-            .transaction(&mut [
-                Operation::Write(&regs::RX_BUFFER.header(false)),
-                Operation::Read(payload),
-            ])
-            .await
-            .map_err(Error::Spi)?;
+        self.read_into(regs::RX_BUFFER, payload).await?;
         let StsFrame {
             received_at,
             clock_offset,
@@ -1013,13 +1044,7 @@ where
         };
         let received_at = Instant::from_le_bytes(time);
         let mut diagnostics = [0; DIAGNOSTICS];
-        self.spi
-            .transaction(&mut [
-                Operation::Write(&regs::CIA_DIAG_0.header(false)),
-                Operation::Read(&mut diagnostics),
-            ])
-            .await
-            .map_err(Error::Spi)?;
+        self.read_into(regs::CIA_DIAG_0, &mut diagnostics).await?;
         let clock_offset =
             ClockOffset::from_register(u16::from_le_bytes([diagnostics[0], diagnostics[1]]));
         let signal = Signal::new(&diagnostics, self.read_u32(regs::DGC_DBG).await?);
@@ -1100,6 +1125,22 @@ where
 
     async fn command(&mut self, command: Command) -> Result<(), Spi, Irq> {
         self.spi.write(&command.header()).await.map_err(Error::Spi)
+    }
+
+    /// Writes any number of bytes.
+    async fn write_from(&mut self, reg: Reg, data: &[u8]) -> Result<(), Spi, Irq> {
+        self.spi
+            .transaction(&mut [Operation::Write(&reg.header(true)), Operation::Write(data)])
+            .await
+            .map_err(Error::Spi)
+    }
+
+    /// Reads any number of bytes.
+    async fn read_into(&mut self, reg: Reg, data: &mut [u8]) -> Result<(), Spi, Irq> {
+        self.spi
+            .transaction(&mut [Operation::Write(&reg.header(false)), Operation::Read(data)])
+            .await
+            .map_err(Error::Spi)
     }
 
     /// Writes a register that is not longer than 16 bytes. One transfer is a
