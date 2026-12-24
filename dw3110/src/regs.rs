@@ -12,6 +12,11 @@ impl Reg {
         Reg(file, offset)
     }
 
+    /// The same register file, further in.
+    pub const fn plus(self, offset: u8) -> Self {
+        Self::checked(self.0, self.1 + offset)
+    }
+
     /// The two header bytes that start a read or write of this register
     /// (section 2.3.1.2, "full addressed transaction").
     pub const fn header(self, write: bool) -> [u8; 2] {
@@ -73,6 +78,11 @@ pub const ACK_TIM: Reg = Reg(0x01, 0x0b);
 pub const RDB_STATUS: Reg = Reg(0x01, 0x24);
 pub const TX_POWER: Reg = Reg(0x01, 0x0c);
 pub const CHAN_CTRL: Reg = Reg(0x01, 0x14);
+pub const AES_CFG: Reg = Reg(0x01, 0x30);
+/// For DMA_CFG: from the transmit buffer into the first receive buffer.
+pub const DMA_TX_TO_RX_BUFFER: u32 = 3 | 1 << 13;
+pub const AES_STS: Reg = Reg(0x01, 0x50);
+pub const AES_KEY: Reg = Reg(0x01, 0x54);
 /// The STS length, in the low byte of STS_CFG.
 pub const STS_LENGTH: Reg = Reg(0x02, 0x00);
 pub const STS_CTRL: Reg = Reg(0x02, 0x04);
@@ -310,6 +320,20 @@ pub mod rdb_status {
     pub const RX_GOOD: u8 = 1 << 0;
     pub const TIMESTAMP_DONE: u8 = 1 << 2;
     pub const ALL: u8 = 0b1111;
+}
+
+/// AES_CFG bits. Bits 8 to 10 are the length of the tag.
+pub mod aes_cfg {
+    pub const DECRYPT: u16 = 1 << 0;
+    pub const LOAD_KEY: u16 = 1 << 6;
+    pub const CCM: u16 = 1 << 11;
+}
+
+/// AES_STS bits.
+pub mod aes_status {
+    pub const DONE: u8 = 1 << 0;
+    pub const NOT_AUTHENTIC: u8 = 1 << 1;
+    pub const ALL: u8 = 0x3f;
 }
 
 /// AON_CTRL bits.

@@ -3,6 +3,7 @@
 #![warn(missing_docs)]
 
 mod address;
+mod aes;
 mod cir;
 mod config;
 mod error;
@@ -24,6 +25,7 @@ use embedded_hal_async::digital::Wait;
 use embedded_hal_async::spi::SpiDevice;
 
 pub use address::{Address, BROADCAST, Device, FrameHeader, FrameType, Header};
+pub use aes::TagLength;
 pub use cir::{Cir, CirPaths, CirSample};
 pub use config::{
     AntennaDelay, Channel, Config, DataRate, PreambleCode, PreambleLength, Sfd, StsLength, TxPower,

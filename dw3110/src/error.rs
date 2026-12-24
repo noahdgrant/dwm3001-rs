@@ -52,6 +52,9 @@ pub enum Error<Spi, Irq> {
     NoAck,
     /// A frame came in damaged, or noise looked like one.
     BadFrame(BadFrame),
+    /// The encrypted frame does not have the right tag: see
+    /// [`decrypt`](crate::Dw3110::decrypt).
+    NotAuthentic,
     /// The chip stopped answering. Reset it and call
     /// [`init`](crate::Dw3110::init).
     NoResponse,
@@ -117,6 +120,7 @@ impl<Spi: fmt::Debug, Irq: fmt::Debug> fmt::Display for Error<Spi, Irq> {
             Error::ChannelBusy => f.write_str("another board was sending"),
             Error::Timeout => f.write_str("no frame came in time"),
             Error::BadFrame(e) => write!(f, "bad frame: {e:?}"),
+            Error::NotAuthentic => f.write_str("the encrypted frame is not authentic"),
             Error::NoResponse => f.write_str("the chip stopped responding"),
         }
     }

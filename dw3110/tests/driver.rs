@@ -7,10 +7,14 @@ use std::future::{Future, pending, ready};
 use std::rc::Rc;
 use std::time::Duration;
 
+use aes::Aes128;
+use ccm::aead::AeadInOut;
+use ccm::consts::{U4, U8, U13, U16};
+use ccm::{Ccm, KeyInit};
 use dw3110::{
     Address, AntennaDelay, BadFrame, Channel, Cir, CirSample, Config, DataRate, Device, Dw3110,
-    Error, FrameHeader, FrameType, Instant, Pin, PinMode, PreambleLength, Start, StsLength, Ticks,
-    Timeout, TxPower,
+    Error, FrameHeader, FrameType, Instant, Pin, PinMode, PreambleLength, Start, StsLength,
+    TagLength, Ticks, Timeout, TxPower,
 };
 use embassy_futures::block_on;
 use embedded_hal::digital;
@@ -238,6 +242,12 @@ impl Chip {
                 let new: Vec<u8> = old.iter().zip(data).map(|(o, d)| o & !d).collect();
                 self.set(reg, &new);
             }
+            // From AES_CFG to AES_START.
+            (0x01, 0x30) => {
+                self.set(reg, data);
+                assert_eq!(data[28], 1);
+                self.run_aes();
+            }
             // OTP_CFG
             (0x0b, 0x08) => {
                 if data[0] & 2 != 0 {
@@ -285,6 +295,59 @@ impl Chip {
             }
             _ => self.set(reg, data),
         }
+    }
+
+    /// Encrypts or decrypts from the transmit into the first receive buffer.
+    fn run_aes(&mut self) {
+        const AES_STS: (u8, u8) = (0x01, 0x50);
+        let settings = self.u16((0x01, 0x30));
+        // CCM*, a new key of 128 bits from AES_KEY.
+        assert_eq!(settings & !0x0701, 1 << 11 | 1 << 6);
+        assert_eq!(self.u32((0x01, 0x44)), 3 | 1 << 13);
+        let sizes = self.u32((0x01, 0x48)) as usize;
+        let (header, payload) = (sizes & 0x7f, sizes >> 7);
+        assert_eq!(usize::from(self.u16((0x01, 0x40))), payload);
+
+        let mut key: [u8; 16] = self.get((0x01, 0x54), 16).try_into().unwrap();
+        key.reverse();
+        let mut nonce: [u8; 13] = [0; 13];
+        nonce[..11].copy_from_slice(&self.get((0x01, 0x34), 11));
+        nonce[..11].reverse();
+        nonce[11] = self.get((0x01, 0x43), 1)[0];
+        nonce[12] = self.get((0x01, 0x42), 1)[0];
+
+        let tag = match settings >> 8 {
+            0x9 => 4,
+            0xb => 8,
+            0xf => 16,
+            other => panic!("tag setting {other:#x}"),
+        };
+        let mut frame = self.get((0x14, 0), header + payload + tag);
+        let (data, sent_tag) = frame.split_at_mut(header + payload);
+        let (header, payload) = data.split_at_mut(header);
+        let decrypt = settings & 1 != 0;
+        macro_rules! run {
+            ($size:ty) => {{
+                let cipher = Ccm::<Aes128, $size, U13>::new(&key.into());
+                let nonce = &nonce.into();
+                if decrypt {
+                    let tag = sent_tag.as_ref().try_into().unwrap();
+                    cipher.decrypt_inout_detached(nonce, header, payload.into(), tag)
+                } else {
+                    cipher
+                        .encrypt_inout_detached(nonce, header, payload.into())
+                        .map(|tag| sent_tag.copy_from_slice(&tag))
+                }
+            }};
+        }
+        let result = match tag {
+            4 => run!(U4),
+            8 => run!(U8),
+            _ => run!(U16),
+        };
+        let authentic = result.is_ok();
+        self.set((0x12, 0), &frame);
+        self.set(AES_STS, &[if authentic { 0x11 } else { 0x13 }]);
     }
 
     fn command(&mut self, command: u8) {
@@ -1438,6 +1501,73 @@ fn transmit_with_ack_checks_the_answer() {
     chip.air(Air::Frame(frame.to_vec()));
     block_on(radio.receive(&mut [0; 9], Start::Now, None)).unwrap();
     assert_eq!(chip.0.borrow().u16(FF_CFG), 1 << 1);
+}
+
+#[test]
+fn encrypts_and_decrypts() {
+    let (chip, mut radio) = ready_radio(Config::default());
+    // RFC 3610, packet vector 1.
+    let key: [u8; 16] = std::array::from_fn(|i| 0xc0 + i as u8);
+    let nonce = [0, 0, 0, 3, 2, 1, 0, 0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5];
+    let plain: [u8; 31] = std::array::from_fn(|i| i as u8);
+    let mut frame = [0; 39];
+    frame[..31].copy_from_slice(&plain);
+    let tag = TagLength::Bytes8;
+    block_on(radio.encrypt(&key, &nonce, 8, &mut frame, tag)).unwrap();
+    assert_eq!(frame[..8], plain[..8]);
+    #[rustfmt::skip]
+    assert_eq!(
+        frame[8..],
+        [
+            0x58, 0x8c, 0x97, 0x9a, 0x61, 0xc6, 0x63, 0xd2, 0xf0, 0x66, 0xd0, 0xc2, 0xc0, 0xf9,
+            0x89, 0x80, 0x6d, 0x5f, 0x6b, 0x61, 0xda, 0xc3, 0x84, 0x17, 0xe8, 0xd1, 0x2c, 0xfd,
+            0xf9, 0x26, 0xe0,
+        ]
+    );
+
+    let mut forged = frame;
+    forged[3] ^= 1;
+    let before = forged;
+    let result = block_on(radio.decrypt(&key, &nonce, 8, &mut forged, tag));
+    assert_eq!(result, Err(Error::NotAuthentic));
+    assert_eq!(forged, before);
+    let payload = block_on(radio.decrypt(&key, &nonce, 8, &mut frame, tag)).unwrap();
+    assert_eq!(payload, &plain[8..]);
+
+    for tag in [TagLength::Bytes4, TagLength::Bytes16] {
+        for (header, payload) in [(0, 1), (1, 0), (9, 80)] {
+            let mut frame = vec![7; header + payload + tag.bytes()];
+            block_on(radio.encrypt(&key, &nonce, header, &mut frame, tag)).unwrap();
+            let result = block_on(radio.decrypt(&key, &nonce, header, &mut frame, tag));
+            assert_eq!(result.unwrap(), vec![7; payload]);
+        }
+    }
+    assert_eq!(chip.take_commands(), []);
+}
+
+#[test]
+fn frames_of_the_wrong_length_are_not_authentic() {
+    let (chip, mut radio) = ready_radio(Config::default());
+    let transfers = chip.0.borrow().transfers;
+    // The last one is only a tag: the chip would accept any.
+    for (header, length) in [(9, 0), (9, 7), (9, 16), (128, 125), (0, 8)] {
+        let mut frame = vec![0; length];
+        let result =
+            block_on(radio.decrypt(&[0; 16], &[0; 13], header, &mut frame, TagLength::Bytes8));
+        assert_eq!(result, Err(Error::NotAuthentic), "{header} {length}");
+    }
+    let mut long = [0; 126];
+    let result = block_on(radio.encrypt(&[0; 16], &[0; 13], 9, &mut long, TagLength::Bytes8));
+    assert_eq!(result, Err(Error::PayloadTooLong));
+    assert_eq!(chip.0.borrow().transfers, transfers);
+}
+
+#[test]
+#[should_panic(expected = "too short")]
+fn encrypt_needs_something_to_protect() {
+    let (_, mut radio) = ready_radio(Config::default());
+    let tag = TagLength::Bytes8;
+    let _ = block_on(radio.encrypt(&[0; 16], &[0; 13], 0, &mut [0; 8], tag));
 }
 
 #[test]

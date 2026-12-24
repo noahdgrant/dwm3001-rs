@@ -20,5 +20,9 @@ embedded-hal = "1.0.0"
 embedded-hal-async = "1.0.0"
 libm = "0.2"
 
+[dev-dependencies]
+aes = { version = "0.9.4", default-features = false }
+ccm = { version = "0.6.1", default-features = false }
+
 [features]
 defmt = ["dep:defmt"]
