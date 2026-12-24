@@ -18,7 +18,7 @@ test = false
 bench = false
 
 [dependencies]
-dwm3001c = { version = "0.1.0", path = "../dwm3001c", default-features = false }
+dwm3001c = { version = "0.2.0", path = "../dwm3001c", default-features = false }
 
 [dev-dependencies]
 cortex-m = { version = "0.7.7", features = ["critical-section-single-core"] }

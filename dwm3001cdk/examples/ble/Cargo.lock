@@ -547,7 +547,7 @@ dependencies = [
 
 [[package]]
 name = "dw3110"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "defmt 1.2.0",
  "embassy-futures",
@@ -558,7 +558,7 @@ dependencies = [
 
 [[package]]
 name = "dwm3001c"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "defmt 1.2.0",
  "embassy-nrf",
@@ -570,7 +570,7 @@ dependencies = [
 
 [[package]]
 name = "dwm3001cdk"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dwm3001c",
 ]
