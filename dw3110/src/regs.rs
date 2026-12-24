@@ -121,7 +121,19 @@ pub const PLL_CAL_WATCHDOG: u8 = 1 << 3;
 pub const XTAL: Reg = Reg(0x09, 0x14);
 pub const AON_DIG_CFG: Reg = Reg(0x0a, 0x00);
 pub const AON_CTRL: Reg = Reg(0x0a, 0x04);
+pub const AON_RDATA: Reg = Reg(0x0a, 0x08);
+pub const AON_ADDR: Reg = Reg(0x0a, 0x0c);
+pub const AON_WDATA: Reg = Reg(0x0a, 0x10);
 pub const AON_CFG: Reg = Reg(0x0a, 0x14);
+/// How long to sleep, in 4096 periods of the slow clock: two bytes. This and the next
+/// ones are addresses in the memory that the chip keeps while it sleeps.
+pub const AON_SLEEP_TIME: u16 = 0x102;
+/// Measures the slow clock. The manual says that the chip can do this, but not how. Two
+/// boards slept for the right time with the result.
+pub const AON_CLOCK_CTRL: u16 = 0x104;
+pub const AON_CLOCK_CTRL_MEASURE: u8 = 1 << 2;
+/// The period of the slow clock in periods of the 38.4 MHz crystal: two bytes.
+pub const AON_CLOCK_PERIOD: u16 = 0x10e;
 pub const OTP_ADDR: Reg = Reg(0x0b, 0x04);
 pub const OTP_CFG: Reg = Reg(0x0b, 0x08);
 pub const OTP_RDATA: Reg = Reg(0x0b, 0x10);
@@ -197,6 +209,8 @@ pub mod clk_ctrl {
 pub mod seq_ctrl {
     /// Go from IDLE_RC to IDLE_PLL.
     pub const START_PLL: u32 = 1 << 8;
+    /// Go to sleep after sending a frame, unless an event is pending.
+    pub const SLEEP_AFTER_TX: u32 = 1 << 11;
     /// Go to IDLE_RC.
     pub const STOP_PLL: u32 = 1 << 23;
 }
@@ -251,6 +265,22 @@ pub mod status {
     /// Clears every event. The first four bytes are SYS_STATUS bits 0 to 31, the
     /// others bits 32 to 47. Reserved bits stay zero.
     pub const CLEAR_ALL: [u8; 6] = [0xfe, 0xff, 0xbf, 0x3f, 0xf2, 0x1f];
+}
+
+/// AON_CTRL bits.
+pub mod aon_ctrl {
+    pub const UPLOAD: u8 = 1 << 1;
+    pub const READ: u8 = 1 << 3;
+    /// Both write bits, for addresses from 0x100 on.
+    pub const WRITE_HIGH: u8 = 1 << 4 | 1 << 5;
+    pub const ACCESS: u8 = 1 << 7;
+}
+
+/// AON_CFG bits.
+pub mod aon_cfg {
+    pub const SLEEP: u8 = 1 << 0;
+    pub const WAKE_ON_TIMER: u8 = 1 << 1;
+    pub const WAKE_ON_SELECT: u8 = 1 << 3;
 }
 
 /// OTP_CFG bits.

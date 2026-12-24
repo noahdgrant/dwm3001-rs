@@ -24,6 +24,7 @@ It can:
 - keep transmitting, for tests in a lab
 - read and write any register, for what this driver does not support
 - put the chip to sleep and wake it, which takes about 3 ms
+- let the chip wake itself after a set time, or sleep right after it sent a frame
 - use less power while it waits for a frame
 
 It uses the factory calibration that is stored in the chip, including the transmit

@@ -27,7 +27,7 @@ pub use config::{
     AntennaDelay, Channel, Config, DataRate, PreambleCode, PreambleLength, Sfd, StsLength, TxPower,
 };
 pub use error::{BadFrame, Error};
-use regs::{Command, Reg, clk_ctrl, otp, otp_cfg, seq_ctrl, status, sys_cfg};
+use regs::{Command, Reg, aon_cfg, aon_ctrl, clk_ctrl, otp, otp_cfg, seq_ctrl, status, sys_cfg};
 use signal::DIAGNOSTICS;
 pub use signal::Signal;
 pub use time::{Instant, Ticks};
@@ -39,6 +39,10 @@ const HEADER: usize = 2;
 const START_UP_MS: u32 = 20;
 /// How long chip select is held low to wake the chip.
 const WAKE_UP_NS: u32 = 500_000;
+/// More than the chip takes to fall asleep after a frame.
+const FALL_ASLEEP_US: u32 = 200;
+/// How much longer than twice its time a sleep may take.
+const SLEEP_LIMIT_MS: u32 = 1000;
 /// More than the longest frame takes to send, which is about 20 ms.
 const FRAME_MS: u32 = 100;
 /// More than the furthest start time, which is about 8.6 s away.
@@ -568,13 +572,122 @@ where
     /// Puts the chip in its deepest sleep, until [`wake`](Self::wake) or a reset.
     pub async fn sleep(&mut self) -> Result<(), Spi, Irq> {
         self.idle().await?;
+        self.allow_sleep(aon_cfg::WAKE_ON_SELECT).await?;
+        self.fall_asleep().await
+    }
+
+    /// Puts the chip to sleep, lets it wake itself after `time`, and then does the same
+    /// as [`wake`](Self::wake).
+    ///
+    /// The chip counts in steps of about 0.2 s, and this rounds to the nearest one. Its
+    /// clock for this is only good to about 1%, though this measures it every time.
+    /// If you need a better one, use [`sleep`](Self::sleep) and a timer of your processor.
+    /// That also takes a little less power in the chip.
+    ///
+    /// If you drop this, the chip may be asleep or awake. [`wake`](Self::wake) works for
+    /// both.
+    pub async fn sleep_for(&mut self, time: Duration) -> Result<(), Spi, Irq> {
+        self.idle().await?;
+        let period = self.measure_slow_clock().await?;
+        let steps = sleep_steps(time, period).ok_or(Error::TimeoutTooLong)?;
+        let [low, high] = steps.to_le_bytes();
+        self.write_aon(regs::AON_SLEEP_TIME, low).await?;
+        self.write_aon(regs::AON_SLEEP_TIME + 1, high).await?;
+        // The manual wants at least 32 µs before the counter goes on.
+        self.delay.delay_us(50).await;
+        self.allow_sleep(aon_cfg::WAKE_ON_SELECT | aon_cfg::WAKE_ON_TIMER)
+            .await?;
+        self.fall_asleep().await?;
+
+        let limit = (time.as_millis() as u32).saturating_mul(2) + SLEEP_LIMIT_MS;
+        match self.wait(Some(limit), pending()).await? {
+            Waited::Interrupt => {}
+            _ => return Err(Error::NoResponse),
+        }
+        self.check_ready().await?;
+        self.start_up().await
+    }
+
+    /// Sends a frame, and lets the chip fall asleep as soon as it is out. Use
+    /// [`wake`](Self::wake) before you use the chip again.
+    ///
+    /// This saves the time that the chip stays awake after a [`transmit`](Self::transmit)
+    /// until the processor puts it to sleep. The chip forgets when the frame left the
+    /// antenna, so this cannot return it.
+    ///
+    /// If you drop this, or if it fails, reset the chip and call [`init`](Self::init).
+    pub async fn transmit_then_sleep(&mut self, payload: &[u8]) -> Result<(), Spi, Irq> {
+        self.prepare_transmit(payload).await?;
+        // An event would keep the chip awake.
+        self.write_u32(regs::SYS_ENABLE, 0).await?;
+        self.state = State::Uninitialised;
+        self.allow_sleep(aon_cfg::WAKE_ON_SELECT).await?;
+        let sequence = self.read_u32(regs::SEQ_CTRL).await?;
+        self.write_u32(regs::SEQ_CTRL, sequence | seq_ctrl::SLEEP_AFTER_TX)
+            .await?;
+        self.command(Command::Tx).await?;
+
+        // The chip cannot say that it is asleep.
+        let time = Duration::from(self.config.frame_time(payload.len()));
+        self.delay
+            .delay_us(time.as_micros() as u32 + FALL_ASLEEP_US)
+            .await;
+        self.state = State::Asleep;
+        Ok(())
+    }
+
+    /// Lets the chip sleep, and sets what wakes it.
+    async fn allow_sleep(&mut self, wake_on: u8) -> Result<(), Spi, Irq> {
         // Restore nothing on wake-up: `wake` sets everything up again.
         self.write_u16(regs::AON_DIG_CFG, 0).await?;
-        // Sleep, and wake up on chip select only.
-        self.write(regs::AON_CFG, &[1 << 0 | 1 << 3]).await?;
+        self.write(regs::AON_CFG, &[aon_cfg::SLEEP | wake_on]).await
+    }
+
+    /// Copies the settings of `allow_sleep` to the part of the chip that stays awake,
+    /// which puts the rest to sleep.
+    async fn fall_asleep(&mut self) -> Result<(), Spi, Irq> {
         self.state = State::Asleep;
         self.write(regs::AON_CTRL, &[0]).await?;
-        self.write(regs::AON_CTRL, &[1 << 1]).await
+        self.write(regs::AON_CTRL, &[aon_ctrl::UPLOAD]).await
+    }
+
+    /// Measures the clock that runs while the chip sleeps. Returns its period, in
+    /// periods of the 38.4 MHz crystal.
+    async fn measure_slow_clock(&mut self) -> Result<u16, Spi, Irq> {
+        // The manual does not say what the other bits do.
+        let control = self.read_aon(regs::AON_CLOCK_CTRL).await? & !regs::AON_CLOCK_CTRL_MEASURE;
+        self.write_aon(regs::AON_CLOCK_CTRL, control).await?;
+        self.write_aon(regs::AON_CLOCK_CTRL, control | regs::AON_CLOCK_CTRL_MEASURE)
+            .await?;
+        self.delay.delay_ms(2).await;
+        let low = self.read_aon(regs::AON_CLOCK_PERIOD).await?;
+        let high = self.read_aon(regs::AON_CLOCK_PERIOD + 1).await?;
+        self.write_aon(regs::AON_CLOCK_CTRL, control).await?;
+        match u16::from_le_bytes([low, high]) {
+            0 => Err(Error::NoResponse),
+            period => Ok(period),
+        }
+    }
+
+    /// Reads the memory that the chip keeps while it sleeps.
+    async fn read_aon(&mut self, address: u16) -> Result<u8, Spi, Irq> {
+        self.write_u16(regs::AON_ADDR, address).await?;
+        self.write(regs::AON_CTRL, &[aon_ctrl::ACCESS]).await?;
+        self.write(regs::AON_CTRL, &[aon_ctrl::ACCESS | aon_ctrl::READ])
+            .await?;
+        let [data] = self.read(regs::AON_RDATA).await?;
+        self.write(regs::AON_CTRL, &[0]).await?;
+        Ok(data)
+    }
+
+    /// Writes the memory that the chip keeps while it sleeps, from address 0x100 on.
+    async fn write_aon(&mut self, address: u16, data: u8) -> Result<(), Spi, Irq> {
+        self.write(regs::AON_WDATA, &[data]).await?;
+        self.write_u16(regs::AON_ADDR, address).await?;
+        // The manual writes these bits one after the other, which has no effect.
+        self.write(regs::AON_CTRL, &[aon_ctrl::ACCESS | aon_ctrl::WRITE_HIGH])
+            .await?;
+        self.write(regs::AON_CTRL, &[0]).await
     }
 
     /// Wakes the chip and sets it up again. This also calibrates it: see
@@ -1464,6 +1577,14 @@ fn limit_ms(start: Start) -> u32 {
         Start::Now => FRAME_MS,
         Start::At(_) => LONGEST_WAIT_MS,
     }
+}
+
+/// How long to set the sleep counter for `time`, if the slow clock has this period.
+fn sleep_steps(time: Duration, period: u16) -> Option<u16> {
+    // One step is 4096 periods. There are 38.4 periods of the crystal in a microsecond.
+    let step = u128::from(period) * 4096 * 10;
+    let steps = (time.as_micros() * 384 + step / 2) / step;
+    u16::try_from(steps.max(1)).ok()
 }
 
 /// When to give up on a chip that should have timed out by now.
