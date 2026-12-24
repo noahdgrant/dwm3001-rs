@@ -9,6 +9,8 @@ Rust board support and a UWB driver for Qorvo's DWM3001C ultra-wideband module, 
   LIS2DH12 accelerometer.
 - [`dwm3001cdk`](dwm3001cdk): the DWM3001CDK development kit: LEDs, button, serial port and
   Raspberry Pi header, on top of the module.
+- [`uwb-session`](uwb-session): the keys and messages of FiRa-style ranging sessions. It does
+  not depend on the other crates, and is an early version that is not on crates.io.
 
 The board crates set up the buses and pins and contain no device drivers. The bus
 types implement both the blocking `embedded-hal` traits and the async ones. The examples use
@@ -81,23 +83,25 @@ They link Nordic's proprietary Bluetooth controller, which has its own licence.
 
 ## Rust version
 
-`dw3110` needs Rust 1.85 or later. The board crates need 1.93, because of `embassy-nrf`.
+`dw3110` needs Rust 1.85 or later, and `uwb-session` 1.89. The board crates need 1.93, because of
+`embassy-nrf`.
 
 ## Tests
 
-The driver's tests run on your computer, against a simulated chip. The workspace builds for the
-module by default, so name your own target:
+The tests of the driver and of `uwb-session` run on your computer, those of the driver against a
+simulated chip. The workspace builds for the module by default, so name your own target:
 
 ```sh
-cargo test -p dw3110 --target x86_64-unknown-linux-gnu
+cargo test -p dw3110 -p uwb-session --target x86_64-unknown-linux-gnu
 ```
 
 ## Releasing
 
-The three crates share one version. [release-please](https://github.com/googleapis/release-please)
-keeps a release pull request open, with the next version and the changelog, from the
+`dw3110`, `dwm3001c` and `dwm3001cdk` share one version.
+[release-please](https://github.com/googleapis/release-please) keeps a release pull request open,
+with the next version and the changelog, from the
 [Conventional Commits](https://www.conventionalcommits.org) on `main`. Merging it tags the
-release and publishes the crates to crates.io.
+release and publishes those three to crates.io. `uwb-session` is not released yet.
 
 ## License
 

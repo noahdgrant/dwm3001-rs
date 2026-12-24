@@ -47,7 +47,7 @@ jobs:
           fi
           neither='^(\.github/workflows/(closes-issue|pr-title|release-please)\.yml|\.gitignore|\.release-please-manifest\.json|release-please-config\.json|(AGENTS|CHANGELOG|CLAUDE|README)\.md|LICENSE)$'
           only_ble='^dwm3001cdk/examples/ble/'
-          only_workspace='^(Cargo\.lock|(dw3110|dwm3001c|dwm3001cdk)/(LICENSE|README\.md)|dw3110/tests/.*|dwm3001c(dk)?/examples/[^/]*\.rs)$'
+          only_workspace='^(Cargo\.lock|(dw3110|dwm3001c|dwm3001cdk)/(LICENSE|README\.md)|uwb-session/(Cargo\.toml|LICENSE|(PROTOCOL|README)\.md|src/.*)|dw3110/tests/.*|dwm3001c(dk)?/examples/[^/]*\.rs)$'
           both='^(\.cargo/config\.toml|\.github/workflows/ci\.yml|Cargo\.toml|(dw3110|dwm3001c|dwm3001cdk)/(Cargo\.toml|src/.*)|dwm3001c/(build\.rs|memory\.x|examples/common/.*))$'
           files=$(git diff --name-only --no-renames HEAD^1 HEAD)
           echo "$files"
@@ -102,11 +102,18 @@ jobs:
             echo "::error::dw3110 must work without the board crates."
             exit 1
           fi
+      - name: uwb-session depends on no other crate of the workspace
+        run: |
+          tree=$(cargo tree --locked -p uwb-session --all-features --target all --edges normal,build,dev --prefix none)
+          if grep -E '^(dwm3001|dw3110)' <<<"$tree"; then
+            echo "::error::uwb-session must work without the driver and the board crates."
+            exit 1
+          fi
       # Not --all-targets: there is no test harness for the module.
       - run: cargo clippy --locked --workspace --lib --examples -- -D warnings
       - run: cargo clippy --locked --workspace --lib --examples --all-features -- -D warnings
-      - run: cargo clippy --locked -p dw3110 --all-targets --all-features --target x86_64-unknown-linux-gnu -- -D warnings
-      - run: cargo test --locked -p dw3110 --target x86_64-unknown-linux-gnu
+      - run: cargo clippy --locked -p dw3110 -p uwb-session --all-targets --all-features --target x86_64-unknown-linux-gnu -- -D warnings
+      - run: cargo test --locked -p dw3110 -p uwb-session --target x86_64-unknown-linux-gnu
       - run: cargo build --locked --release --workspace --examples
       # For boards that bring their own memory.x.
       - run: cargo build --locked -p dwm3001c --no-default-features
