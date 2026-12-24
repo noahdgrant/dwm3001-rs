@@ -54,6 +54,8 @@ enum Air {
     Silence,
     /// These events happen.
     Events(u32),
+    /// Another board is already sending.
+    Busy,
     /// This payload comes in.
     Frame(Vec<u8>),
 }
@@ -176,7 +178,8 @@ impl Chip {
     }
 
     fn interrupt(&self) -> bool {
-        !self.asleep && self.u32(SYS_STATUS) & self.u32(SYS_ENABLE) != 0
+        let high = self.u16((0x00, 0x48)) & self.u16((0x00, 0x40)) != 0;
+        !self.asleep && (high || self.u32(SYS_STATUS) & self.u32(SYS_ENABLE) != 0)
     }
 
     /// Handles all the bytes of a transfer, and returns what a read gives.
@@ -292,6 +295,7 @@ impl Chip {
         match self.air.clone() {
             Air::Silence => {}
             Air::Events(events) => self.raise(events),
+            Air::Busy => self.set((0x00, 0x48), &[0, 1 << 4]),
             Air::Frame(payload) => {
                 self.set((0x12, 0), &payload);
                 self.set((0x00, 0x4c), &(payload.len() as u32 + 2).to_le_bytes());
@@ -1214,6 +1218,34 @@ fn the_checksum_finds_wrong_bits() {
             }
         }
     }
+}
+
+#[test]
+fn sends_only_if_the_channel_is_clear() {
+    let (chip, mut radio) = ready_radio(Config::default());
+    chip.take_commands();
+    let listen = Duration::from_micros(100);
+
+    chip.air(Air::Events(1 << 7));
+    chip.0.borrow_mut().set(TX_TIME, &[5, 0, 0, 0, 0]);
+    let sent_at = block_on(radio.transmit_if_clear(b"hello", listen)).unwrap();
+    assert_eq!(sent_at, Instant::from_ticks(5));
+    assert_eq!(chip.take_commands(), [0x0b]);
+    // In chunks of eight symbols of 1.018 µs.
+    assert_eq!(chip.0.borrow().u16(PRE_TOC), 13);
+
+    chip.air(Air::Busy);
+    let result = block_on(radio.transmit_if_clear(b"hello", listen));
+    assert_eq!(result, Err(Error::ChannelBusy));
+    assert!(!chip.0.borrow().interrupt());
+
+    // A normal receive call must not keep the timeout.
+    chip.air(Air::Frame(vec![1]));
+    block_on(radio.receive(&mut [0; 4], Start::Now, None)).unwrap();
+    assert_eq!(chip.0.borrow().u16(PRE_TOC), 0);
+
+    let result = block_on(radio.transmit_if_clear(b"hello", Duration::from_secs(1)));
+    assert_eq!(result, Err(Error::TimeoutTooLong));
 }
 
 #[test]

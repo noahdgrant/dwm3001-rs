@@ -9,6 +9,7 @@ It can:
 - send and receive frames, with timestamps in steps of about 15 ps
 - start sending or receiving at an exact time
 - send a frame and receive the answer straight away
+- send only if no other board starts to send
 - stop listening early when no answer starts
 - turn the timestamps into a distance
 - tell you how long a frame takes, to choose reply times and timeouts
