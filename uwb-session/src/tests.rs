@@ -10,6 +10,8 @@ use ccm::aead::AeadInOut;
 use ccm::consts::{U8, U13};
 use ccm::{Ccm, KeyInit};
 
+use crate::message::{Action, Control, Report};
+use crate::ranging::{Intervals, time_of_flight};
 use crate::*;
 
 /// The payload keys of [`vector_params`] and [`round_params`].
@@ -145,6 +147,21 @@ fn read_entries(entries: &[u32]) -> Result<Action, ReadError> {
     read_control_payload(&control_payload(entries)).map(|control| control.action)
 }
 
+/// An authentic control message with the usual slots, for [`round_params`].
+pub(crate) fn standard_control(index: u32) -> Vec<u8> {
+    let mut header = hex(CONTROL_HEADER);
+    header[22..26].copy_from_slice(&index.to_le_bytes());
+    let payload = control_payload(&standard_entries());
+    seal(ROUND_KEY, 0x1234, 0, &header, &payload)
+}
+
+/// An authentic measurement report in slot 4 with this body, after the message type.
+pub(crate) fn report_with_body(index: u32, body: &str) -> Vec<u8> {
+    let mut header = hex(REPORT_HEADER);
+    header[22..26].copy_from_slice(&index.to_le_bytes());
+    seal(ROUND_KEY, 0x1234, 4, &header, &payload(4, body))
+}
+
 /// Reads a measurement report with this body, after the message type.
 fn read_report_body(body: &str) -> Result<Report, ReadError> {
     let frame = seal(ROUND_KEY, 0x1234, 4, &hex(REPORT_HEADER), &payload(4, body));
@@ -155,7 +172,7 @@ fn read_report_body(body: &str) -> Result<Report, ReadError> {
 fn read_result_body(body: &str) -> Result<RangingResult, ReadError> {
     let frame = seal(ROUND_KEY, 0x5678, 5, &hex(RESULT_HEADER), &payload(5, body));
     let session = round_session();
-    session.read_result(&session.schedule(5), &frame)
+    session.read_result(&session.schedule(5), 5, &frame)
 }
 
 fn payload(kind: u8, body: &str) -> Vec<u8> {
@@ -183,17 +200,17 @@ fn standard_entries() -> [u32; 5] {
 }
 
 /// Bytes that look random, but are the same in every run.
-struct Random(u64);
+pub(crate) struct Random(pub(crate) u64);
 
 impl Random {
-    fn next(&mut self) -> u64 {
+    pub(crate) fn next(&mut self) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 32
     }
 
-    fn bytes(&mut self, max: u64) -> Vec<u8> {
+    pub(crate) fn bytes(&mut self, max: u64) -> Vec<u8> {
         let length = self.next() % (max + 1);
         (0..length).map(|_| self.next() as u8).collect()
     }
@@ -205,7 +222,7 @@ fn read_all(session: &Session, frame: &[u8]) -> [Option<ReadError>; 3] {
     [
         session.read_control(frame).err(),
         session.read_report(&schedule, frame).err(),
-        session.read_result(&schedule, frame).err(),
+        session.read_result(&schedule, 5, frame).err(),
     ]
 }
 
@@ -289,9 +306,9 @@ fn a_whole_round_matches_the_vectors() {
 
     let time = time_of_flight(report.controller, CONTROLEE_TIMES);
     assert_eq!(time.rctu(), 640);
-    let frame = controlee.write_result(&received, Some(time)).unwrap();
+    let frame = controlee.write_result(&received, 5, time);
     assert_eq!(frame[..], without_fcs(RESULT_FRAME));
-    let result = controller.read_result(&schedule, &frame).unwrap();
+    let result = controller.read_result(&schedule, 5, &frame).unwrap();
     assert_eq!(result.time_of_flight, Some(time));
     assert_eq!((result.azimuth, result.elevation), (None, None));
 
@@ -313,11 +330,6 @@ fn result_report_and_stride_are_the_controllers_choice() {
     .unwrap();
     let schedule = controller.schedule(7);
     assert_eq!(schedule.result_slot(), None);
-    assert_eq!(controller.write_result(&schedule, None), None);
-    assert_eq!(
-        controller.read_result(&schedule, &[]),
-        Err(ReadError::NotScheduled)
-    );
 
     let frame = controller.write_control(&schedule);
     let control = round_session().read_control(&frame).unwrap();
@@ -332,19 +344,14 @@ fn result_report_and_stride_are_the_controllers_choice() {
 }
 
 #[test]
-fn a_result_can_be_missing_or_negative() {
+fn a_negative_result_is_sent_as_zero() {
     let session = round_session();
     let schedule = session.schedule(5);
-    for (sent, received) in [
-        (None, None),
-        (Some(0), Some(0)),
-        (Some(-3), Some(0)),
-        (Some(i32::MAX), Some(i32::MAX)),
-    ] {
-        let time = sent.map(TimeOfFlight::from_rctu);
-        let frame = session.write_result(&schedule, time).unwrap();
-        let result = session.read_result(&schedule, &frame).unwrap();
-        assert_eq!(result.time_of_flight, received.map(TimeOfFlight::from_rctu));
+    for (sent, received) in [(0, 0), (-3, 0), (i32::MAX, i32::MAX)] {
+        let frame = session.write_result(&schedule, 5, TimeOfFlight::from_rctu(sent));
+        let result = session.read_result(&schedule, 5, &frame).unwrap();
+        let received = TimeOfFlight::from_rctu(received);
+        assert_eq!(result.time_of_flight, Some(received));
     }
 }
 
@@ -357,7 +364,9 @@ fn changed_frames_are_refused() {
         (CONTROL_FRAME, &|f| session.read_control(f).err()),
         (STOP_FRAME, &|f| session.read_control(f).err()),
         (REPORT_FRAME, &|f| session.read_report(&schedule, f).err()),
-        (RESULT_FRAME, &|f| session.read_result(&schedule, f).err()),
+        (RESULT_FRAME, &|f| {
+            session.read_result(&schedule, 5, f).err()
+        }),
     ];
     for (frame, read) in read {
         let good = without_fcs(frame);
@@ -394,7 +403,7 @@ fn frames_of_others_are_refused() {
         Err(ReadError::WrongIndex)
     );
     assert_eq!(
-        session.read_result(&schedule, &report),
+        session.read_result(&schedule, 5, &report),
         Err(ReadError::WrongAddress)
     );
     // The slot is part of the nonce.
@@ -477,11 +486,7 @@ fn the_index_gives_the_round() {
     let session = round_session();
     let initial = 0x1496_1848_u32;
     let read = |index: u32| {
-        let mut header = hex(CONTROL_HEADER);
-        header[22..26].copy_from_slice(&index.to_le_bytes());
-        let payload = control_payload(&standard_entries());
-        let frame = seal(ROUND_KEY, 0x1234, 0, &header, &payload);
-        let control = session.read_control(&frame)?;
+        let control = session.read_control(&standard_control(index))?;
         assert_eq!(session.index(control.round, 0), index);
         Ok((control.round.block(), control.round.number()))
     };
@@ -820,26 +825,22 @@ fn time_of_flight_handles_any_times() {
 
 #[test]
 fn intervals_come_from_a_40_bit_clock() {
-    let wrap = 1 << 40;
-    assert_eq!(
-        Intervals::of_controller(wrap - 10, 20, 50),
-        Some(Intervals {
-            round_trip: 30,
-            reply: 30
-        })
-    );
-    assert_eq!(
-        Intervals::of_controlee(100, 107, 120),
-        Some(Intervals {
-            round_trip: 13,
-            reply: 7
-        })
-    );
+    let marker = |rctu| Rmarker(Instant::from_rctu(rctu));
+    let of_controller = |a, b, c| Intervals::of_controller(marker(a), marker(b), marker(c));
+    let of_controlee = |a, b, c| Intervals::of_controlee(marker(a), marker(b), marker(c));
+    let times = |round_trip, reply| Some(Intervals { round_trip, reply });
+
+    assert_eq!(of_controller((1 << 40) - 10, 20, 50), times(30, 30));
+    assert_eq!(of_controlee(100, 107, 120), times(13, 7));
     let max = u64::from(u32::MAX);
-    assert!(Intervals::of_controller(5, 5 + max, 6 + max).is_some());
-    assert_eq!(Intervals::of_controller(5, 6 + max, 7 + max), None);
-    assert_eq!(Intervals::of_controlee(2, 1, 3), None);
-    assert_eq!(Intervals::of_controlee(u64::MAX, 0, u64::MAX), None);
+    assert_eq!(of_controller(5, 5 + max, 6 + max), times(u32::MAX, 1));
+    assert_eq!(of_controller(5, 6 + max, 7 + max), None);
+    assert_eq!(of_controlee(2, 1, 3), None);
+
+    // Ranging marker and frame start are 73.27 µs apart, also when the clock wraps.
+    let start = FrameStart(Instant::from_rctu((1 << 40) - 1));
+    assert_eq!(start.rmarker(), marker(4_681_727));
+    assert_eq!(start.rmarker().frame_start(), start);
 }
 
 #[test]
@@ -865,6 +866,11 @@ fn parameters_are_checked() {
     assert_eq!(check(|p| p.slots_per_round = 100), None);
     assert_eq!(
         check(|p| p.slots_per_round = 101),
+        Some(ParamsError::RoundTooLong)
+    );
+    // 2048 slots of 2.5 ms are too long for the clock.
+    assert_eq!(
+        check(|p| (p.slot_rstu, p.block_ms, p.slots_per_round) = (3000, 60_000, 2048)),
         Some(ParamsError::RoundTooLong)
     );
     assert_eq!(

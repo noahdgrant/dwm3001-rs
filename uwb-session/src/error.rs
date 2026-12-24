@@ -12,7 +12,7 @@ pub enum ParamsError {
     /// The round has too few slots for all frames: it needs 6, or 5 without the
     /// result report.
     RoundTooShort,
-    /// The round is longer than the block.
+    /// The round is longer than the block, or than 4.3 seconds.
     RoundTooLong,
     /// The block has more slots than a 32-bit number can count.
     BlockTooLong,
@@ -25,7 +25,7 @@ impl fmt::Display for ParamsError {
         f.write_str(match self {
             Self::ZeroDuration => "a slot or block has no length",
             Self::RoundTooShort => "the round has too few slots",
-            Self::RoundTooLong => "the round is longer than the block",
+            Self::RoundTooLong => "the round is too long",
             Self::BlockTooLong => "the block has too many slots",
             Self::Address => "the addresses are not usable",
         })
@@ -34,7 +34,7 @@ impl fmt::Display for ParamsError {
 
 impl core::error::Error for ParamsError {}
 
-/// Why a received frame is of no use.
+/// Why a received data frame is of no use.
 ///
 /// Later versions can add more, so a `match` needs a `_` arm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,8 +58,6 @@ pub enum ReadError {
     BadMessage,
     /// The measurement report has no times for this controlee.
     NotInReport,
-    /// The [`Schedule`](crate::Schedule) has no slot for this message.
-    NotScheduled,
 }
 
 impl fmt::Display for ReadError {
@@ -73,7 +71,6 @@ impl fmt::Display for ReadError {
             Self::WrongMessage => "the frame holds another kind of message",
             Self::BadMessage => "the message is not valid",
             Self::NotInReport => "the report has no times for this controlee",
-            Self::NotScheduled => "the round has no slot for this message",
         })
     }
 }

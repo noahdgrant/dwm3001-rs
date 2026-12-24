@@ -9,8 +9,8 @@ Rust board support and a UWB driver for Qorvo's DWM3001C ultra-wideband module, 
   LIS2DH12 accelerometer.
 - [`dwm3001cdk`](dwm3001cdk): the DWM3001CDK development kit: LEDs, button, serial port and
   Raspberry Pi header, on top of the module.
-- [`uwb-session`](uwb-session): the keys and messages of FiRa-style ranging sessions. It does
-  not depend on the other crates, and is an early version that is not on crates.io.
+- [`uwb-session`](uwb-session): FiRa-style ranging sessions: keys, messages and timing, for any
+  radio. It does not depend on the other crates, and is an early version that is not on crates.io.
 
 The board crates set up the buses and pins and contain no device drivers. The bus
 types implement both the blocking `embedded-hal` traits and the async ones. The examples use

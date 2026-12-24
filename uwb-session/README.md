@@ -1,10 +1,11 @@
 # uwb-session
 
-The keys and messages of UWB ranging sessions in the style of FiRa. Two devices use them to
-measure the distance between them. The aim is to work with FiRa devices of other makers too.
+UWB ranging sessions in the style of FiRa. Two devices use them to measure the distance between
+them, several times a second. The aim is to work with FiRa devices of other makers too.
 
-It has no driver, no I/O and no async, and does not allocate. Bring your own radio, for example
-with [`dw3110`](https://github.com/noahdgrant/dwm3001c-rs/tree/main/dw3110).
+It has no driver, no I/O and no async, and does not allocate. It tells your code what to send and
+when to listen, and your code tells it how that went. Bring your own radio, for example with
+[`dw3110`](https://github.com/noahdgrant/dwm3001c-rs/tree/main/dw3110).
 
 ## Status
 
@@ -12,8 +13,8 @@ This is an early version, and not on crates.io.
 
 - It covers one controller and one controlee, double-sided two-way ranging with a deferred
   report, static STS, and no round hopping.
-- It has no timing yet: your code has to send and listen at the right moment.
-- It was not tested with the devices of other makers yet.
+- It was only tested with a simulator so far: not with radios, and not with the devices of other
+  makers.
 - It is not certified by FiRa, and this project is not affiliated with the FiRa Consortium.
 
 ## Security
@@ -28,54 +29,103 @@ protect it:
 
 ## Example
 
-A whole round. The controller and the controlee are two devices, with the same parameters.
+The two devices need the same parameters. How they get them is up to your application, for example
+over Bluetooth LE. Then each of them does one step after the other. `Radio` stands for your driver
+here:
 
 ```rust
+use std::num::NonZeroU32;
+
 use uwb_session::{
-    Action, Addresses, Channel, Intervals, Params, PreambleCode, Session, VUpper, time_of_flight,
+    Addresses, Channel, Controlee, Controller, End, Frame, FrameStart, Instant, Limits, Outcome,
+    Params, ParamsError, PreambleCode, Rmarker, Session, Step, Sts, VUpper, Window,
 };
 
-let addresses = Addresses { controller: 0x1234, controlee: 0x5678 };
-let mut params = Params::new(0x89ab_cdef, Channel::Ch9, PreambleCode::Code10, addresses);
-params.v_upper = VUpper([1, 2, 3, 4, 5, 6, 7, 8]);
-let session = Session::new(params)?;
-
-// Slot 0: the controller tells which slot is for what.
-let schedule = session.schedule(0);
-let frame = session.write_control(&schedule);
-
-// The controlee follows it.
-let control = session.read_control(&frame)?;
-let Action::Range(received) = control.action else {
-    panic!("nothing to do in this round");
-};
-
-// Slots 1 to 3: ranging frames. Load the STS of the slot before each one.
-for slot in [received.initiation_slot(), received.response_slot(), received.final_slot()] {
-    let sts = session.sts(slot);
-    // radio.set_sts(&sts.key, sts.v)
+fn session() -> Result<Session, ParamsError> {
+    let addresses = Addresses { controller: 0x1234, controlee: 0x5678 };
+    let mut params = Params::new(0x89ab_cdef, Channel::Ch9, PreambleCode::Code10, addresses);
+    params.v_upper = VUpper([1, 2, 3, 4, 5, 6, 7, 8]);
+    Session::new(params)
 }
-// Each side has three timestamps, from its own clock.
-let controller = Intervals::of_controller(1_000, 127_797_480, 255_591_400).unwrap();
-let controlee = Intervals::of_controlee(5_000, 127_800_200, 255_595_400).unwrap();
 
-// Slot 4: the controller sends its times.
-let frame = session.write_report(&schedule, controller);
-let report = session.read_report(&received, &frame)?;
-let time = time_of_flight(report.controller, controlee);
-assert_eq!(time.rctu(), 640);
-
-// Slot 5: the controlee sends the result.
-if let Some(frame) = session.write_result(&received, Some(time)) {
-    let result = session.read_result(&schedule, &frame)?;
-    let distance = result.time_of_flight.unwrap().metres();
-    assert!((distance - 3.0).abs() < 0.01);
+/// Set it up with `Session::radio_settings`.
+trait Radio {
+    fn now(&mut self) -> Instant;
+    fn sleep_until(&mut self, time: Instant);
+    // These four return `Nothing`, `Damaged` or `TooLate` if they fail.
+    fn send(&mut self, frame: &Frame, at: Rmarker) -> Outcome<'static>;
+    fn send_sts(&mut self, sts: Sts, at: Rmarker) -> Outcome<'static>;
+    fn receive_sts(&mut self, sts: Sts, window: Window) -> Outcome<'static>;
+    fn receive<'a>(&mut self, buffer: &'a mut [u8], window: Window) -> Outcome<'a>;
+    /// Starts at once, and listens until a frame comes, or until this time.
+    fn listen<'a>(&mut self, buffer: &'a mut [u8], until: Option<Instant>) -> Outcome<'a>;
 }
-# Ok::<(), Box<dyn std::error::Error>>(())
+
+fn run_controller(radio: &mut impl Radio) -> Result<End, ParamsError> {
+    // Leave the radio 1 ms for the first frame: 63,897,600 RCTU.
+    let start = FrameStart(Instant::from_rctu(radio.now().rctu() + 63_897_600));
+    let mut controller = Controller::new(session()?, Limits::default(), start);
+    let mut buffer = [0; 125];
+    loop {
+        let step = controller.step();
+        if let Step::Finished(end) = step {
+            return Ok(end);
+        }
+        if let Some(round) = controller.report(take(radio, step, &mut buffer)) {
+            match round.result {
+                Ok(result) => match result.time_of_flight {
+                    Some(time) => println!("block {}: {} m", round.block, time.metres()),
+                    None => println!("block {}: the controlee did not tell", round.block),
+                },
+                Err(failure) => println!("block {}: {failure}", round.block),
+            }
+        }
+        // To end the session on both sides: controller.stop();
+    }
+}
+
+fn run_controlee(radio: &mut impl Radio) -> Result<End, ParamsError> {
+    // It can start at any time. It ends when the controller says so, or if it did not hear
+    // the controller for 50 rounds.
+    let mut controlee = Controlee::new(session()?, NonZeroU32::new(50));
+    let mut buffer = [0; 125];
+    loop {
+        let step = controlee.step();
+        if let Step::Finished(end) = step {
+            return Ok(end);
+        }
+        if let Some(round) = controlee.report(take(radio, step, &mut buffer)) {
+            println!("{round:?}");
+        }
+    }
+}
+
+fn take<'a>(radio: &mut impl Radio, step: Step, buffer: &'a mut [u8]) -> Outcome<'a> {
+    match step {
+        Step::Send { frame, at } => radio.send(&frame, at),
+        Step::SendSts { sts, at } => radio.send_sts(sts, at),
+        Step::Receive { window } => radio.receive(buffer, window),
+        Step::ReceiveSts { sts, window } => radio.receive_sts(sts, window),
+        Step::Search { until } => radio.listen(buffer, until),
+        Step::Wait { until } => {
+            radio.sleep_until(until);
+            Outcome::Waited
+        }
+        Step::Finished(_) => Outcome::Nothing,
+    }
+}
 ```
 
-`Session::radio_settings` tells how to set up the radio. Frames are without their checksum (FCS),
-which the radio adds and checks.
+Things to know for your driver:
+
+- Times are those of the radio's own clock, a 40-bit counter of 1/63.8976 GHz. It must not stop
+  during a session, so do not put the radio to sleep.
+- Send times are those of the ranging marker (`Rmarker`), the end of the SFD, at the antenna.
+  Report when the frame really was sent: many radios round the time.
+- Data frames have no STS (SP0), ranging frames nothing but an STS (SP3). A round switches twice.
+- There is about 1.8 ms for each step with slots of 2 ms. Log a result after the next step has
+  started, or keep it short.
+- Frames are without their checksum (FCS), which the radio adds and checks.
 
 With the `defmt` feature, the types can be logged with `defmt`. Logs never show the keys.
 
