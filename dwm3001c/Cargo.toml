@@ -3,6 +3,7 @@ name = "dwm3001c"
 description = "Board support crate for the Qorvo DWM3001C UWB module"
 version.workspace = true
 edition.workspace = true
+rust-version = "1.93"
 license.workspace = true
 repository.workspace = true
 readme = "README.md"

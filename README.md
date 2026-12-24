@@ -74,6 +74,10 @@ cargo run --release --bin secure_key
 
 They link Nordic's proprietary Bluetooth controller, which has its own licence.
 
+## Rust version
+
+`dw3110` needs Rust 1.85 or later. The board crates need 1.93, because of `embassy-nrf`.
+
 ## Tests
 
 The driver's tests run on your computer, against a simulated chip. The workspace builds for the
