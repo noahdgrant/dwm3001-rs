@@ -424,6 +424,46 @@ where
         self.finish_transmit(start).await
     }
 
+    /// Listens for `listen`, and sends a frame if no other board starts one in that time.
+    /// Otherwise this returns [`Error::ChannelBusy`]. Wait a random time before you try
+    /// again, or two boards that wait for a third will both send right after it.
+    ///
+    /// The chip only notices the preamble of a frame, and not the rest of it. So this
+    /// can still send in the middle of another frame. It also takes extra power for the
+    /// receiver. With little traffic, [`transmit`](Self::transmit) and a new try when no
+    /// answer comes may do just as well.
+    pub async fn transmit_if_clear(
+        &mut self,
+        payload: &[u8],
+        listen: Duration,
+    ) -> Result<Instant, Spi, Irq> {
+        let units = self.timeout_units(Timeout {
+            frame: None,
+            start: Some(listen),
+        })?;
+        self.prepare_transmit(payload).await?;
+        self.set_rx_timeout(units).await?;
+        // The high part can stay on: only this command raises the event.
+        let [a, b, c, d] = status::TX_DONE.to_le_bytes();
+        let [e, f] = status::CHANNEL_BUSY.to_le_bytes();
+        self.write(regs::SYS_ENABLE, &[a, b, c, d, e, f]).await?;
+        self.state = State::Busy;
+        self.command(Command::TxIfClear).await?;
+
+        let limit = FRAME_MS + listen.as_millis() as u32;
+        match self.wait(Some(limit), pending()).await? {
+            Waited::Interrupt => {}
+            _ => return Err(Error::NoResponse),
+        }
+        if self.read_u16(regs::SYS_STATUS_HIGH).await? & status::CHANNEL_BUSY != 0 {
+            self.idle().await?;
+            return Err(Error::ChannelBusy);
+        }
+        let sent_at = self.read_instant(regs::TX_TIME).await?;
+        self.finish().await?;
+        Ok(sent_at)
+    }
+
     /// Sends a frame that ends after its scrambled timestamp sequence (STS), without
     /// a header or a payload. Returns when it left the antenna. The other board needs
     /// [`receive_sts`](Self::receive_sts).

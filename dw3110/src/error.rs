@@ -42,6 +42,8 @@ pub enum Error<Spi, Irq> {
     TimeoutTooLong,
     /// The start time was too close or already over. Nothing was sent.
     StartPassed,
+    /// Another board was sending. Nothing was sent.
+    ChannelBusy,
     /// No frame came in time.
     Timeout,
     /// A frame came in damaged, or noise looked like one.
@@ -92,6 +94,7 @@ impl<Spi: fmt::Debug, Irq: fmt::Debug> fmt::Display for Error<Spi, Irq> {
             Error::BufferTooSmall(n) => write!(f, "the buffer is too small for {n} bytes"),
             Error::TimeoutTooLong => f.write_str("the timeout is too long"),
             Error::StartPassed => f.write_str("the start time has passed"),
+            Error::ChannelBusy => f.write_str("another board was sending"),
             Error::Timeout => f.write_str("no frame came in time"),
             Error::BadFrame(e) => write!(f, "bad frame: {e:?}"),
             Error::NoResponse => f.write_str("the chip stopped responding"),

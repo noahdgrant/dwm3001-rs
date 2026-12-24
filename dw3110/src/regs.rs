@@ -32,6 +32,7 @@ pub enum Command {
     Rx = 0x02,
     DelayedTx = 0x03,
     DelayedRx = 0x04,
+    TxIfClear = 0x0b,
     TxThenRx = 0x0c,
     DelayedTxThenRx = 0x0d,
 }
@@ -57,6 +58,8 @@ pub const TX_FCTRL: Reg = Reg(0x00, 0x24);
 pub const DX_TIME: Reg = Reg(0x00, 0x2c);
 pub const RX_FWTO: Reg = Reg(0x00, 0x34);
 pub const SYS_ENABLE: Reg = Reg(0x00, 0x3c);
+/// The bits from 32 on.
+pub const SYS_STATUS_HIGH: Reg = Reg(0x00, 0x48);
 pub const SYS_STATUS: Reg = Reg(0x00, 0x44);
 pub const RX_FINFO: Reg = Reg(0x00, 0x4c);
 pub const TX_TIME: Reg = Reg(0x00, 0x74);
@@ -264,6 +267,8 @@ pub mod status {
     pub const REED_SOLOMON_ERROR: u32 = 1 << 16;
     pub const RX_TIMEOUT: u32 = 1 << 17;
     pub const PREAMBLE_TIMEOUT: u32 = 1 << 21;
+    /// CCA_FAIL, in the bits from 32 on.
+    pub const CHANNEL_BUSY: u16 = 1 << 12;
     pub const SPI_READY: u32 = 1 << 23;
     pub const SFD_TIMEOUT: u32 = 1 << 26;
     pub const START_PASSED: u32 = 1 << 27;
