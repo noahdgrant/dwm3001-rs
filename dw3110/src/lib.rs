@@ -59,6 +59,8 @@ const SNIFF_ON: u8 = 3;
 
 /// The temperature sensor's resolution, in °C.
 const DEGREES_PER_STEP: f32 = 1.05;
+/// The supply voltage monitor's resolution, in volts.
+const VOLTS_PER_STEP: f32 = 0.0251;
 /// 20 °C in steps of the temperature sensor.
 const RECALIBRATE_STEPS: u8 = 19;
 
@@ -164,6 +166,8 @@ struct Calibration {
     has_rx_tune: bool,
     /// What the temperature sensor reads at 22 °C.
     temperature: Option<u8>,
+    /// What the supply voltage monitor reads at 3.0 V.
+    voltage: Option<u8>,
     channel_5: ChannelCalibration,
     channel_9: ChannelCalibration,
     tx_power: Option<u32>,
@@ -345,7 +349,7 @@ where
         if new_channel {
             self.lock_pll().await?;
             self.calibrate_receiver().await?;
-            self.calibrated_at = self.read_temperature().await?;
+            [_, self.calibrated_at] = self.read_sensors().await?;
         }
         self.finish().await
     }
@@ -596,9 +600,24 @@ where
     /// chip maker stored is only good to 2 °C. `None` means that there is none.
     pub async fn temperature(&mut self) -> Result<Option<f32>, Spi, Irq> {
         self.idle().await?;
-        let reading = f32::from(self.read_temperature().await?);
+        let [_, reading] = self.read_sensors().await?;
         let reference = self.calibration.temperature;
-        Ok(reference.map(|at_22| (reading - f32::from(at_22)) * DEGREES_PER_STEP + 22.0))
+        Ok(
+            reference
+                .map(|at_22| (f32::from(reading) - f32::from(at_22)) * DEGREES_PER_STEP + 22.0),
+        )
+    }
+
+    /// The chip's supply voltage, which it can measure from 2.25 V to 3.76 V in steps
+    /// of 25 mV. `None` means that the chip maker stored no reference for it.
+    ///
+    /// The chip measures it while it is idle. Sending a frame takes more current, so
+    /// a battery that is almost empty may give less then.
+    pub async fn supply_voltage(&mut self) -> Result<Option<f32>, Spi, Irq> {
+        self.idle().await?;
+        let [reading, _] = self.read_sensors().await?;
+        let reference = self.calibration.voltage;
+        Ok(reference.map(|at_3| (f32::from(reading) - f32::from(at_3)) * VOLTS_PER_STEP + 3.0))
     }
 
     /// Calibrates the chip again if its temperature changed by 20 °C since the last
@@ -611,7 +630,7 @@ where
     /// for about 0.4 ms, so do not compare [`Instant`]s from before and after.
     pub async fn recalibrate(&mut self) -> Result<bool, Spi, Irq> {
         self.idle().await?;
-        let now = self.read_temperature().await?;
+        let [_, now] = self.read_sensors().await?;
         if now.abs_diff(self.calibrated_at) < RECALIBRATE_STEPS {
             return Ok(false);
         }
@@ -792,8 +811,8 @@ where
         self.write_from(reg, data).await
     }
 
-    /// Reads the temperature sensor.
-    async fn read_temperature(&mut self) -> Result<u8, Spi, Irq> {
+    /// Reads the supply voltage monitor and the temperature sensor.
+    async fn read_sensors(&mut self) -> Result<[u8; 2], Spi, Irq> {
         self.write(regs::SAR_TEST, &[regs::SAR_TEST_TEMPERATURE])
             .await?;
         self.write(regs::SAR_CTRL, &[1]).await?;
@@ -805,11 +824,11 @@ where
                 break;
             }
         }
-        let [reading] = self.read(regs::SAR_TEMPERATURE).await?;
+        let readings = self.read(regs::SAR_READING).await?;
         self.write(regs::SAR_CTRL, &[0]).await?;
         self.write(regs::SAR_TEST, &[0]).await?;
         if done {
-            Ok(reading)
+            Ok(readings)
         } else {
             Err(Error::NoResponse)
         }
@@ -854,7 +873,7 @@ where
         self.configure_radio().await?;
         self.lock_pll().await?;
         self.calibrate_receiver().await?;
-        self.calibrated_at = self.read_temperature().await?;
+        [_, self.calibrated_at] = self.read_sensors().await?;
 
         self.write(regs::SYS_ENABLE, &[0; 6]).await?;
         self.finish().await
@@ -870,6 +889,7 @@ where
         let pll = self.read_otp(otp::PLL_LOCK_CODE).await?;
         let rx_tune = self.read_otp(otp::RX_TUNE).await?;
         let temperature = self.read_otp(otp::TEMPERATURE).await? as u8;
+        let voltage = (self.read_otp(otp::VOLTAGE).await? >> 16) as u8;
         let channel_5 = self.read_channel_calibration(Channel::Ch5).await?;
         let channel_9 = self.read_channel_calibration(Channel::Ch9).await?;
 
@@ -879,6 +899,7 @@ where
             pll: (pll != 0).then_some(pll),
             has_rx_tune: rx_tune == RX_TUNE,
             temperature: (temperature != 0).then_some(temperature),
+            voltage: (voltage != 0).then_some(voltage),
             channel_5,
             channel_9,
             ..Calibration::default()

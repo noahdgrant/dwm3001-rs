@@ -65,6 +65,7 @@ struct Chip {
     pll_failures: u8,
     calibrates: bool,
     temperature: u8,
+    voltage: u8,
     air: Air,
 }
 
@@ -75,6 +76,7 @@ impl Chip {
             otp: HashMap::from([
                 (0x04, 0x1111_1111),
                 (0x05, 0x0222_2222),
+                (0x08, 0x0072_893b),
                 (0x09, 0x0000_0075),
                 (0x0a, 0x0015_0000),
                 (0x11, 0x5555_5555),
@@ -89,6 +91,7 @@ impl Chip {
             pll_failures: 0,
             calibrates: true,
             temperature: 0x75,
+            voltage: 0x7c,
             air: Air::Silence,
         };
         chip.reset();
@@ -183,7 +186,7 @@ impl Chip {
                 self.set((0x08, 0x04), &[data[0]]);
                 // SAR_TEST turns the sensor on.
                 if self.get((0x07, 0x34), 1) == [1 << 2] {
-                    self.set((0x08, 0x08), &[0x7c, self.temperature]);
+                    self.set((0x08, 0x08), &[self.voltage, self.temperature]);
                 }
             }
             AON_CTRL if data[0] == 2 => self.asleep = true,
@@ -1398,6 +1401,22 @@ fn temperature_uses_the_stored_reference() {
     let (_, mut blank) = radio(chip);
     block_on(blank.init(Config::default())).unwrap();
     assert_eq!(block_on(blank.temperature()), Ok(None));
+}
+
+#[test]
+fn supply_voltage_uses_the_stored_reference() {
+    let (chip, mut ready) = ready_radio(Config::default());
+    for (reading, expected) in [(0x72, 3.0), (0x7c, 3.251), (0x54, 2.247)] {
+        chip.0.borrow_mut().voltage = reading;
+        let voltage = block_on(ready.supply_voltage()).unwrap().unwrap();
+        assert!((voltage - expected).abs() < 0.001, "{voltage}");
+    }
+
+    let mut chip = Chip::new();
+    chip.otp.remove(&0x08);
+    let (_, mut blank) = radio(chip);
+    block_on(blank.init(Config::default())).unwrap();
+    assert_eq!(block_on(blank.supply_voltage()), Ok(None));
 }
 
 #[test]
