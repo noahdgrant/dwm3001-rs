@@ -63,6 +63,8 @@ struct Chip {
     otp: HashMap<u16, u32>,
     commands: Vec<u8>,
     asleep: bool,
+    /// It takes the chip a moment to fall asleep. Until then it cannot wake up.
+    dozing: bool,
     /// The memory that the chip keeps while it sleeps.
     aon: Vec<u8>,
     /// The period of the clock that runs while the chip sleeps.
@@ -95,6 +97,7 @@ impl Chip {
             ]),
             commands: Vec::new(),
             asleep: false,
+            dozing: false,
             aon: vec![0x40; 0x200],
             slow_clock: 1920,
             timer_works: true,
@@ -206,6 +209,7 @@ impl Chip {
                     0x02 => {
                         assert_eq!(self.get(AON_CFG, 1)[0] & 0x09, 0x09);
                         self.asleep = true;
+                        self.dozing = true;
                     }
                     0x88 => self.set((0x0a, 0x08), &[self.aon[address]]),
                     0xb0 => {
@@ -261,7 +265,7 @@ impl SpiDevice for Shared {
         match ops {
             [Operation::DelayNs(ns)] => {
                 assert!(*ns >= 500_000);
-                if chip.asleep {
+                if chip.asleep && !chip.dozing {
                     chip.reset();
                 }
                 return Ok(());
@@ -338,17 +342,21 @@ impl Wait for Shared {
 }
 
 /// Time is up at once, but only if nothing else happened first.
-struct NoDelay;
+struct NoDelay(Shared);
 
 impl DelayNs for NoDelay {
-    async fn delay_ns(&mut self, _ns: u32) {}
+    async fn delay_ns(&mut self, ns: u32) {
+        if ns >= 20_000 {
+            self.0.0.borrow_mut().dozing = false;
+        }
+    }
 }
 
 type Radio = Dw3110<Shared, Shared, NoDelay>;
 
 fn radio(chip: Chip) -> (Shared, Radio) {
     let chip = Shared(Rc::new(RefCell::new(chip)));
-    let radio = Dw3110::new(chip.clone(), chip.clone(), NoDelay);
+    let radio = Dw3110::new(chip.clone(), chip.clone(), NoDelay(chip.clone()));
     (chip, radio)
 }
 
