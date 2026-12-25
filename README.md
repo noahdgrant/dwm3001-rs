@@ -108,6 +108,9 @@ simulated chip. The workspace builds for the module by default, so name your own
 cargo test -p dw3110 -p uwb-session --target x86_64-unknown-linux-gnu
 ```
 
+`scripts/check.sh` runs everything that CI checks. It also needs `jq`, `libclang` and
+`arm-none-eabi-gcc`.
+
 ## Releasing
 
 `dw3110`, `dwm3001c` and `dwm3001cdk` share one version.
