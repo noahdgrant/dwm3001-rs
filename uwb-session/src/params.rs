@@ -67,14 +67,17 @@ pub struct Addresses {
 /// (STS), in the order in which they go into V.
 ///
 /// They consist of the vendor ID (2 bytes) and the static STS IV (6 bytes) of the
-/// session. In which order is an open question: public sources disagree, and it was
-/// not tried with another maker's device yet. That is why this takes the bytes as
-/// they are. With another maker's device, try these orders:
+/// session. In which order is an open question: public sources disagree. That is why
+/// this takes the bytes as they are.
 ///
-/// 1. vendor ID, IV
+/// The `-VUPPER` option of Qorvo's CLI firmware takes these 8 bytes in the same order. It
+/// shows the first 6 as the IV and the last 2 as the vendor ID. No phone was tried yet, and
+/// it may give the bytes of each part in another order. Try these orders:
+///
+/// 1. IV, vendor ID
 /// 2. IV reversed, vendor ID reversed
-/// 3. vendor ID reversed, IV
-/// 4. IV, vendor ID
+/// 3. vendor ID, IV
+/// 4. vendor ID reversed, IV
 ///
 /// If the order is wrong, the controlee hears the control messages, but
 /// the radio accepts no ranging frame.

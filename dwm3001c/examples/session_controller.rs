@@ -1,5 +1,6 @@
 //! Measures the distance to another board five times a second, in the style of FiRa. Run
-//! `session_controlee` on the other board. You can start either one first.
+//! `session_controlee` on the other board, or `RESPF` in Qorvo's CLI firmware. You can start
+//! either one first.
 //!
 //! After each round, both boards log the distance or what failed, and how much time they had
 //! left before each step. See `common/session.rs` for how a round works.

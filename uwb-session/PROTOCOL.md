@@ -245,6 +245,8 @@ With static STS, slot n has the same STS in every round. This is how the mode wo
 - An older Qorvo microcontroller example, quoted on a public forum, fills the 8 bytes from the end: byte 7 and 6 = vendor ID byte 0 and 1, bytes 5 to 0 = IV byte 0 to 5. In other words IV reversed, then vendor ID reversed [P]. It is not known if that library reverses all 8 bytes again before it uses them. If it does, the order on air is vendor ID bytes 0, 1 and then IV bytes 0 to 5.
 - Android versions before 14 reverse the vendor ID (but not the IV) before they give it to the radio firmware [P].
 
+- Tried with a board that runs the prebuilt CLI firmware of Qorvo's SDK (DW3_QM33_SDK 1.1.0), in both roles: its option `-VUPPER=01:02:03:04:05:06:07:08` matches V-upper `01 02 03 04 05 06 07 08`. The firmware shows this as static STS IV `01:02:03:04:05:06` and vendor ID `07:08`. That is candidate (d) below. It does not show if a host that sets the two parts one by one, such as a phone, gives their bytes in the same order.
+
 So make V-upper an 8-byte parameter, and find the order of the parts with a real peer. Candidates to try: (a) vendor ID || IV, (b) IV reversed || vendor ID reversed, (c) vendor ID reversed || IV, (d) IV || vendor ID. A wrong V-upper has one clear symptom: the CM decrypts, since its key does not depend on V-upper, but no SP3 frame is accepted.
 
 ## 5. Payload protection [S][V]
@@ -940,7 +942,7 @@ Session ID 89ABCDEF, 3 rounds per block. Pairs of block:round for blocks 0 to 11
 
 The FiRa specifications were not read. "May differ" below means that there is a reason for doubt, not that a difference is known.
 
-1. **Order of vendor ID and static STS IV in V-upper** (4.5). Not settled by any material here. It decides whether SP3 works with a phone.
+1. **Order of vendor ID and static STS IV in V-upper** (4.5). IV first, then vendor ID, with Qorvo's CLI firmware. The byte order inside the two parts is not settled for a phone, and it decides whether SP3 works with one.
 2. Constant byte 03 in the parameter string: meaning unknown. The static and the provisioned vector both have it, both with BPRF. If it depends on a setting that is fixed here, other settings could need another value.
 3. BPRF preset numbers (3.2): not in the material.
 4. Result report: order of the figures of merit differs between the studied sender and reader. The negative-ToF field may be an extension (7.4).
