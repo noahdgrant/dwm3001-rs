@@ -1,0 +1,46 @@
+# What the owner must approve. The last line that matches a path wins.
+
+# What decides that a change passes, and what a session acts on.
+/.github/ @noahdgrant
+/.nightshift/ @noahdgrant
+/.cargo/ @noahdgrant
+/scripts/ @noahdgrant
+.claude/ @noahdgrant
+AGENTS.md @noahdgrant
+CLAUDE.md @noahdgrant
+REVIEW.md @noahdgrant
+CODEOWNERS @noahdgrant
+/docs/CODING_STANDARDS.md @noahdgrant
+/docs/agents/ @noahdgrant
+
+# What is released. Each crate's `Cargo.toml` says whether it is published, and what goes in.
+/release-please-config.json @noahdgrant
+/.release-please-manifest.json @noahdgrant
+/Cargo.toml @noahdgrant
+/dw3110/Cargo.toml @noahdgrant
+/dwm3001c/Cargo.toml @noahdgrant
+/dwm3001cdk/Cargo.toml @noahdgrant
+/uwb-session/Cargo.toml @noahdgrant
+
+# Transmit power: the setting, the registers, what is written to them, and the pin that turns on
+# an external amplifier. These also hold the radio's own keys and encryption.
+/dw3110/src/config.rs @noahdgrant
+/dw3110/src/lib.rs @noahdgrant
+/dw3110/src/pin.rs @noahdgrant
+/dw3110/src/regs.rs @noahdgrant
+
+# The examples run on boards: each sets up its own radio, so it can set the transmit power, and
+# some of them hold or make keys.
+/dwm3001c/examples/ @noahdgrant
+/dwm3001cdk/examples/ @noahdgrant
+
+# Security keys: what they are made from, what uses them, and what keeps an STS or a nonce from
+# being used twice.
+/dw3110/src/aes.rs @noahdgrant
+/uwb-session/src/cipher.rs @noahdgrant
+/uwb-session/src/controlee.rs @noahdgrant
+/uwb-session/src/controller.rs @noahdgrant
+/uwb-session/src/frame.rs @noahdgrant
+/uwb-session/src/keys.rs @noahdgrant
+/uwb-session/src/params.rs @noahdgrant
+/uwb-session/src/session.rs @noahdgrant

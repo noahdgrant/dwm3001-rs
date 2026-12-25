@@ -14,7 +14,6 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  RUSTDOCFLAGS: -D warnings
 
 # A pull request runs only the jobs that its files can affect, and main runs all of them.
 # A skipped job counts as passing, so the pull request can still merge.
@@ -45,10 +44,10 @@ jobs:
             printf 'workspace=false\nble=false\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          neither='^(\.github/workflows/(closes-issue|pr-title|release-please)\.yml|\.gitignore|\.release-please-manifest\.json|release-please-config\.json|(AGENTS|CHANGELOG|CLAUDE|README)\.md|LICENSE)$'
+          neither='^(\.claude/settings\.json|\.github/(CODEOWNERS|scripts/check-conventions\.sh|workflows/(closes-issue|one-commit|pr-title|release-please)\.yml)|\.nightshift/(check|nightshift\.toml)|docs/.*\.md|\.gitignore|\.release-please-manifest\.json|release-please-config\.json|(AGENTS|CHANGELOG|CLAUDE|README|REVIEW)\.md|LICENSE)$'
           only_ble='^dwm3001cdk/examples/ble/'
           only_workspace='^(Cargo\.lock|(dw3110|dwm3001c|dwm3001cdk)/(LICENSE|README\.md)|uwb-session/(Cargo\.toml|LICENSE|(PROTOCOL|README)\.md|src/.*)|dw3110/tests/.*|dwm3001c(dk)?/examples/[^/]*\.rs)$'
-          both='^(\.cargo/config\.toml|\.github/workflows/ci\.yml|Cargo\.toml|(dw3110|dwm3001c|dwm3001cdk)/(Cargo\.toml|src/.*)|dwm3001c/(build\.rs|memory\.x|examples/common/.*))$'
+          both='^(\.cargo/config\.toml|\.github/workflows/ci\.yml|scripts/check\.sh|Cargo\.toml|(dw3110|dwm3001c|dwm3001cdk)/(Cargo\.toml|src/.*)|dwm3001c/(build\.rs|memory\.x|examples/common/.*))$'
           files=$(git diff --name-only --no-renames HEAD^1 HEAD)
           echo "$files"
           if unknown=$(grep -vE "$neither|$only_ble|$only_workspace|$both" <<<"$files"); then
@@ -94,51 +93,15 @@ jobs:
           rustup default stable
           rustup target add thumbv7em-none-eabihf
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all --check
-      - name: dw3110 depends on neither board crate
-        run: |
-          tree=$(cargo tree --locked -p dw3110 --all-features --target all --edges normal,build,dev --prefix none)
-          if grep '^dwm3001' <<<"$tree"; then
-            echo "::error::dw3110 must work without the board crates."
-            exit 1
-          fi
-      - name: uwb-session depends on no other crate of the workspace
-        run: |
-          tree=$(cargo tree --locked -p uwb-session --all-features --target all --edges normal,build,dev --prefix none)
-          if grep -E '^(dwm3001|dw3110)' <<<"$tree"; then
-            echo "::error::uwb-session must work without the driver and the board crates."
-            exit 1
-          fi
-      # Not --all-targets: there is no test harness for the module.
-      - run: cargo clippy --locked --workspace --lib --examples -- -D warnings
-      - run: cargo clippy --locked --workspace --lib --examples --all-features -- -D warnings
-      - run: cargo clippy --locked -p dw3110 -p uwb-session --all-targets --all-features --target x86_64-unknown-linux-gnu -- -D warnings
-      - run: cargo test --locked -p dw3110 -p uwb-session --target x86_64-unknown-linux-gnu
-      - run: cargo build --locked --release --workspace --examples
-      # For boards that bring their own memory.x.
-      - run: cargo build --locked -p dwm3001c --no-default-features
-      - run: cargo build --locked -p dwm3001cdk --no-default-features
-      - run: cargo doc --locked --workspace --no-deps --all-features
-      - run: cargo package --locked --workspace
-      - name: Each crate builds with its rust-version
-        run: |
-          crates=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | "\(.name) \(.rust_version // error("no rust-version"))"')
-          while read -r crate version; do
-            rustup toolchain install "$version" --profile minimal --target thumbv7em-none-eabihf
-            cargo "+$version" check --locked -p "$crate" --all-features
-          done <<<"$crates"
+      - run: scripts/check.sh workspace
 
   ble-example:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.ble != 'false' }}
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: dwm3001cdk/examples/ble
     steps:
       # A skipped job would count as passing.
       - if: needs.changes.result != 'success'
-        working-directory: .
         run: |
           echo "::error::The changes job failed."
           exit 1
@@ -160,8 +123,4 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: dwm3001cdk/examples/ble
-      - run: cargo fmt --check
-      - run: cargo clippy --locked -- -D warnings
-      - run: cargo build --locked --release
-      - run: cargo clippy --locked --no-default-features --features nimble -- -D warnings
-      - run: cargo build --locked --release --no-default-features --features nimble
+      - run: scripts/check.sh ble
