@@ -1,5 +1,5 @@
-//! Answers `session_controller` on another board, so that both know the distance. You can
-//! start either one first.
+//! Answers `session_controller` on another board, or `INITF` in Qorvo's CLI firmware, so that
+//! both know the distance. You can start either one first.
 //!
 //! After each round, both boards log the distance or what failed, and how much time they had
 //! left before each step. See `common/session.rs` for how a round works.

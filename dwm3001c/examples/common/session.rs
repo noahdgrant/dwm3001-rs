@@ -26,7 +26,7 @@ use embedded_hal_async::digital::Wait;
 use embedded_hal_async::spi::SpiDevice;
 use uwb_session::{
     Addresses, Aes128, Channel, End, FrameStart, Instant, Outcome, Params, PreambleCode,
-    RadioSettings, Rmarker, RoundReport, Session, Sfd, Step, Window,
+    RadioSettings, Rmarker, RoundReport, Session, Sfd, Step, VUpper, Window,
 };
 
 /// Logging takes time, so only do it if the next step is at least this far away.
@@ -35,12 +35,17 @@ const TIME_TO_LOG: i64 = Ticks::from_micros(10_000).get() as i64;
 const FRAME_TIME: Duration = Duration::from_micros(300);
 
 /// Both boards need the same session. It borrows what does its AES.
+///
+/// These are the defaults of `INITF` and `RESPF` in the CLI firmware of Qorvo's SDK
+/// (DW3_QM33_SDK 1.1.0), so either example also works with a board that runs that.
 pub fn session<A: Aes128>(aes: &mut A) -> Session<&mut A> {
     let addresses = Addresses {
-        controller: 1,
-        controlee: 2,
+        controller: 0,
+        controlee: 1,
     };
-    let params = Params::new(1, Channel::Ch9, PreambleCode::Code10, addresses);
+    let mut params = Params::new(42, Channel::Ch9, PreambleCode::Code10, addresses);
+    params.slots_per_round = 25;
+    params.v_upper = VUpper([1, 2, 3, 4, 5, 6, 7, 8]);
     Session::with_aes(params, aes).expect("wrong parameters")
 }
 

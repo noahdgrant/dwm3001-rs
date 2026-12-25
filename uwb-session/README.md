@@ -13,8 +13,9 @@ This is an early version, and not on crates.io.
 
 - It covers one controller and one controlee, double-sided two-way ranging with a deferred
   report, static STS, and no round hopping.
-- It was tested with a simulator and between two DWM3001C boards, but not yet with the devices of
-  other makers.
+- It was tested with a simulator, between two DWM3001C boards, and in both roles with a DWM3001CDK
+  that runs the CLI firmware of Qorvo's SDK (DW3_QM33_SDK 1.1.0). It was not tested with a phone
+  yet, or with the chips of other makers.
 - It is not certified by FiRa, and this project is not affiliated with the FiRa Consortium.
 
 ## Security
