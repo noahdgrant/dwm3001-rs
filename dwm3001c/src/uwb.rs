@@ -8,11 +8,11 @@
 //! The DW3110's WAKEUP pin is tied to ground inside the module. [`wake_up`] and
 //! [`wake_up_blocking`] wake the chip through its chip select instead.
 
-use embassy_nrf::Peri;
 use embassy_nrf::gpio::{Input, Level, Output, OutputDrive, Pull};
 use embassy_nrf::interrupt::typelevel::{Binding, SPIM3};
 use embassy_nrf::peripherals::{P0_03, P0_08, P0_25, P0_29, P1_02, P1_06, SPI3};
 use embassy_nrf::spim::{self, Spim};
+use embassy_nrf::{Peri, pac};
 use embassy_time::{Delay, Duration, Timer, block_for};
 use embedded_hal::spi::Operation;
 use embedded_hal_bus::spi::ExclusiveDevice;
@@ -28,6 +28,12 @@ const RESET_HOLD: Duration = Duration::from_millis(1);
 const START_UP: Duration = Duration::from_millis(5);
 /// How long chip select is held low to wake the DW3110.
 const WAKE_UP_NS: u32 = 500_000;
+/// When SPIM3 samples a bit, in steps of 15.6 ns after the clock edge.
+///
+/// At 32 MHz, 0 and 3 do not work at all. The chip starts with 2, which mostly works. But
+/// when the high-frequency clock changes between the crystal and the internal oscillator,
+/// which a Bluetooth controller does all the time, some bits come from the next one.
+const RX_DELAY: u8 = 1;
 
 /// The nRF52833 resources wired to the DW3110.
 pub struct UwbResources {
@@ -62,6 +68,10 @@ impl UwbResources {
         config.frequency = frequency;
         let cs = Output::new(self.cs, Level::High, OutputDrive::Standard);
         let mut bus = Spim::new(self.spi, irqs, self.sck, self.miso, self.mosi, config);
+        pac::SPIM3
+            .iftiming()
+            .rxdelay()
+            .write(|w| w.set_rxdelay(RX_DELAY));
         // If the processor sleeps before the first transfer, SPIM3 only reads zeros from
         // then on. We found this in tests. It only happens when no debugger was connected
         // since power-up. Chip select is high, so the DW3110 ignores this byte.
