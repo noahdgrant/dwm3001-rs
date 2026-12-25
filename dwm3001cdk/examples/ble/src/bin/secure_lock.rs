@@ -18,7 +18,7 @@
 #![no_std]
 #![no_main]
 
-#[path = "../bluetooth.rs"]
+#[path = "../bluetooth/mod.rs"]
 mod bluetooth;
 #[path = "../../../../../dwm3001c/examples/common/secure.rs"]
 mod secure;
@@ -67,15 +67,7 @@ async fn main(spawner: Spawner) {
         .await
         .expect("init failed");
 
-    let features = |builder: nrf_sdc::Builder| {
-        builder
-            .support_adv()
-            .support_peripheral()
-            .peripheral_count(1)
-    };
-    static MEMORY: StaticCell<nrf_sdc::Mem<1904>> = StaticCell::new();
-    let memory = MEMORY.init(nrf_sdc::Mem::new());
-    let (controller, mut rng) = bluetooth::controller(spawner, module.ble, features, memory);
+    let (controller, mut rng) = bluetooth::peripheral(spawner, module.ble);
 
     static RESOURCES: StaticCell<HostResources<DefaultPacketPool, 1, 2>> = StaticCell::new();
     let stack = trouble_host::new(controller, RESOURCES.init(HostResources::new()))

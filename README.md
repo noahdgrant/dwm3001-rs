@@ -82,7 +82,17 @@ cargo run --release --bin secure_lock
 cargo run --release --bin secure_key
 ```
 
-They link Nordic's proprietary Bluetooth controller, which has its own licence.
+By default they link Nordic's proprietary Bluetooth controller, which has its own licence. The
+feature `nimble` uses the open-source controller from
+[Apache NimBLE](https://github.com/apache/mynewt-nimble) instead, through
+[a fork of its Rust bindings](https://github.com/noahdgrant/apache-nimble-sys):
+
+```sh
+cargo run --release --no-default-features --features nimble
+```
+
+This is experimental. It takes about 80 kB more flash and 17 kB more RAM, and also needs
+`arm-none-eabi-gcc` with newlib to build.
 
 ## Rust version
 
