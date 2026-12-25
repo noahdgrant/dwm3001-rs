@@ -154,7 +154,8 @@ jobs:
       - run: |
           version=$(clang -dumpversion | cut -d. -f1)
           sudo apt-get update
-          sudo apt-get install --yes "libclang-$version-dev"
+          # The GCC and its C library are for NimBLE.
+          sudo apt-get install --yes gcc-arm-none-eabi "libclang-$version-dev" libnewlib-arm-none-eabi
           echo "LIBCLANG_PATH=/usr/lib/llvm-$version/lib" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
         with:
@@ -162,3 +163,5 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked -- -D warnings
       - run: cargo build --locked --release
+      - run: cargo clippy --locked --no-default-features --features nimble -- -D warnings
+      - run: cargo build --locked --release --no-default-features --features nimble

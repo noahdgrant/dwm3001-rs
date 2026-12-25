@@ -10,8 +10,15 @@ default-run = "dwm3001cdk-examples-ble"
 # Its own workspace: see the note in the root Cargo.toml.
 [workspace]
 
+[features]
+default = ["softdevice-controller"]
+# Choose one of the two Bluetooth controllers.
+nimble = ["dep:apache-nimble"]
+softdevice-controller = ["dep:nrf-mpsl", "dep:nrf-sdc"]
+
 [dependencies]
 aes = { version = "0.9.4", default-features = false }
+apache-nimble = { git = "https://github.com/noahdgrant/apache-nimble-sys", rev = "a3806fc7473ff18a3209bbe2abfed014c11bd165", features = ["controller", "critical-section-impl", "nrf52833", "port-layer-embassy"], optional = true }
 cmac = "0.8.0"
 cortex-m = "0.7.7"
 cortex-m-rt = "0.7.5"
@@ -25,8 +32,8 @@ embassy-nrf = { version = "0.11.0", features = ["nrf52833", "unstable-pac"] }
 embassy-sync = "0.8.0"
 embassy-time = { version = "0.5.1", features = ["defmt-timestamp-uptime"] }
 embedded-hal-async = "1.0.0"
-nrf-mpsl = { version = "0.4.0", features = ["critical-section-impl", "defmt", "nrf52833"] }
-nrf-sdc = { version = "0.4.0", features = ["defmt", "multirole", "nrf52833"] }
+nrf-mpsl = { version = "0.4.0", features = ["critical-section-impl", "defmt", "nrf52833"], optional = true }
+nrf-sdc = { version = "0.4.0", features = ["defmt", "multirole", "nrf52833"], optional = true }
 panic-probe = { version = "1.0.0", features = ["print-defmt"] }
 rand_chacha = { version = "0.3.1", default-features = false }
 static_cell = "2.1.1"

@@ -62,15 +62,7 @@ async fn advertise<C: Controller>(
 async fn main(spawner: Spawner) {
     let board = Dwm3001cdk::new(bluetooth::config());
 
-    let features = |builder: nrf_sdc::Builder| {
-        builder
-            .support_adv()
-            .support_peripheral()
-            .peripheral_count(1)
-    };
-    static MEMORY: StaticCell<nrf_sdc::Mem<1904>> = StaticCell::new();
-    let memory = MEMORY.init(nrf_sdc::Mem::new());
-    let (controller, _) = bluetooth::controller(spawner, board.ble, features, memory);
+    let (controller, _) = bluetooth::peripheral(spawner, board.ble);
 
     static RESOURCES: StaticCell<HostResources<DefaultPacketPool, 1, 2>> = StaticCell::new();
     let stack = trouble_host::new(controller, RESOURCES.init(HostResources::new()))

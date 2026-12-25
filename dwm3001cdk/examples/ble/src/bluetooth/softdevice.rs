@@ -1,21 +1,15 @@
-//! What the Bluetooth examples share: Nordic's controller, and the settings that it
-//! needs.
-// Each example uses only a part of this.
-#![allow(dead_code)]
+//! Nordic's SoftDevice Controller. It is a closed binary with its own licence.
 
 use dwm3001cdk::BleResources;
 use embassy_executor::Spawner;
-use embassy_nrf::config::{Config, HfclkSource};
-use embassy_nrf::interrupt::{self, InterruptExt, Priority};
 use embassy_nrf::mode::Async;
 use embassy_nrf::rng::{self, Rng};
-use embassy_nrf::{bind_interrupts, pac, peripherals};
+use embassy_nrf::{bind_interrupts, peripherals};
 use nrf_mpsl::{MultiprotocolServiceLayer, raw};
 use nrf_sdc::SoftdeviceController;
 use rand_chacha::ChaCha12Rng;
 use rand_chacha::rand_core::SeedableRng;
 use static_cell::StaticCell;
-use trouble_host::prelude::*;
 
 bind_interrupts!(struct Irqs {
     RNG => rng::InterruptHandler<peripherals::RNG>;
@@ -26,17 +20,29 @@ bind_interrupts!(struct Irqs {
     RTC0 => nrf_mpsl::HighPrioInterruptHandler;
 });
 
-/// The nRF52833 configuration for a program that uses Bluetooth.
-pub fn config() -> Config {
-    let mut config = dwm3001cdk::config();
-    // The Bluetooth controller starts and stops the high-frequency crystal itself, and
-    // needs the highest interrupt priorities.
-    config.hfclk_source = HfclkSource::Internal;
-    config.gpiote_interrupt_priority = Priority::P2;
-    config.time_interrupt_priority = Priority::P2;
-    // The UWB transceiver's bus.
-    interrupt::SPIM3.set_priority(Priority::P2);
-    config
+type BleController = SoftdeviceController<'static>;
+
+/// Starts the controller for an example that advertises and accepts one connection.
+///
+/// The controller keeps the hardware random number generator, so this also returns
+/// another generator that starts from it.
+pub fn peripheral(spawner: Spawner, ble: BleResources) -> (BleController, ChaCha12Rng) {
+    static MEMORY: StaticCell<nrf_sdc::Mem<1904>> = StaticCell::new();
+    let features = |builder: nrf_sdc::Builder| {
+        builder
+            .support_adv()
+            .support_peripheral()
+            .peripheral_count(1)
+    };
+    controller(spawner, ble, features, MEMORY.init(nrf_sdc::Mem::new()))
+}
+
+/// Like [`peripheral`], for an example that makes one connection itself.
+pub fn central(spawner: Spawner, ble: BleResources) -> (BleController, ChaCha12Rng) {
+    static MEMORY: StaticCell<nrf_sdc::Mem<2136>> = StaticCell::new();
+    let features =
+        |builder: nrf_sdc::Builder| builder.support_scan().support_central().central_count(1);
+    controller(spawner, ble, features, MEMORY.init(nrf_sdc::Mem::new()))
 }
 
 #[embassy_executor::task]
@@ -44,17 +50,13 @@ async fn mpsl_task(mpsl: &'static MultiprotocolServiceLayer<'static>) -> ! {
     mpsl.run().await
 }
 
-/// Starts Nordic's Bluetooth controller. It logs how much `memory` the
-/// `features` need.
-///
-/// The controller keeps the hardware random number generator, so this also returns
-/// another generator that starts from it.
-pub fn controller<const N: usize>(
+/// The controller logs how much `memory` the `features` need.
+fn controller<const N: usize>(
     spawner: Spawner,
     ble: BleResources,
     features: impl FnOnce(nrf_sdc::Builder) -> Result<nrf_sdc::Builder, nrf_sdc::Error>,
     memory: &'static mut nrf_sdc::Mem<N>,
-) -> (SoftdeviceController<'static>, ChaCha12Rng) {
+) -> (BleController, ChaCha12Rng) {
     static MPSL: StaticCell<MultiprotocolServiceLayer<'static>> = StaticCell::new();
     static RNG: StaticCell<Rng<'static, Async>> = StaticCell::new();
 
@@ -104,18 +106,4 @@ pub fn controller<const N: usize>(
     let builder = features(nrf_sdc::Builder::new().unwrap()).unwrap();
     let controller = builder.build(peripherals, rng, mpsl, memory).unwrap();
     (controller, ChaCha12Rng::from_seed(seed))
-}
-
-/// The chip's own static random address.
-pub fn address() -> Address {
-    let low = pac::FICR.deviceaddr(0).read().to_le_bytes();
-    let high = pac::FICR.deviceaddr(1).read().to_le_bytes();
-    // The two top bits of a static random address are set.
-    Address::random([low[0], low[1], low[2], low[3], high[0], high[1] | 0xc0])
-}
-
-/// The address of `secure_lock`, for `secure_key` to connect to. Real products look
-/// for the service that a lock advertises instead.
-pub fn lock_address() -> Address {
-    Address::random([0x01, 0x30, 0x4d, 0x57, 0x44, 0xc0])
 }
