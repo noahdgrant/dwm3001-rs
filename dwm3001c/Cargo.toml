@@ -22,6 +22,7 @@ embassy-nrf = { version = "0.11.0", features = [
     "nrf52833",
     "time",
     "time-driver-rtc1",
+    "unstable-pac",
 ] }
 embassy-time = "0.5.1"
 embedded-hal = "1.0.0"
@@ -37,7 +38,7 @@ defmt = "1.0.1"
 defmt-rtt = "1.0.0"
 dw3110 = { path = "../dw3110", version = "0.2.0", features = ["defmt"] }
 embassy-executor = { version = "0.10.0", features = ["defmt", "executor-thread", "platform-cortex-m"] }
-embassy-nrf = { version = "0.11.0", features = ["defmt", "unstable-pac"] }
+embassy-nrf = { version = "0.11.0", features = ["defmt"] }
 embassy-time = { version = "0.5.1", features = ["defmt-timestamp-uptime"] }
 embedded-hal-bus = { version = "0.3.0", features = ["defmt-03"] }
 panic-probe = { version = "1.0.0", features = ["print-defmt"] }
