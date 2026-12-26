@@ -1,6 +1,6 @@
 # Stack
 
-What the repository is built with. Read by `ns-design-doc`.
+What the repository is built with. Read by `ns-sdlc-plan`.
 
 - **Language**: Rust, stable, edition 2024, `no_std`. Each crate names its own oldest Rust version in its `Cargo.toml`, and the checks build with it.
 - **Target**: `thumbv7em-none-eabihf`, for the module's nRF52833. `.cargo/config.toml` makes it the default, so a test on the computer has to name the computer's own target.

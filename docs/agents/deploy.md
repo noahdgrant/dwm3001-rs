@@ -40,3 +40,47 @@ The first prints the new tag, and the others the new version. The workflow is gr
 ## Roll back
 
 There is no way back. A version on crates.io cannot be deleted or replaced, and `cargo yank`, which only the owner runs, just keeps new projects from picking it. The fix is a new release, so what counts is the review of each pull request before it merges.
+
+## Guarded commands
+
+A session runs none of these, as the page says above. A hook of `ns` stops one that is about to run by mistake: the harness asks first, and only the owner may say yes. Where nobody can be asked, the command is refused. The hook knows a command by its text alone, so it does not see one that a script or another tool runs, nor every other spelling of it. This page forbids those just the same.
+
+One to a line: how the command starts, with `*` for any text, or `merge: <branch>` for merging the pull request of a branch. Some harmless commands are asked about too:
+
+- `cargo publish --dry-run`. To see what a crate would hold, use `cargo package`.
+- A `git tag` that only reads, when it names a whole version or a pattern with two dots: `git tag -v v0.2.0`, `git tag --contains v0.2.0`, `git tag --list 'v0.2.*'`. `git tag` and `git tag --list 'v*'` are free.
+- `gh pr merge --auto`, for any pull request. Written as `gh pr merge <number> --squash`, only the merge of the release pull request is asked about.
+
+```guarded
+# Merging the release pull request
+merge: release-please--branches--*
+# crates.io
+cargo publish
+cargo yank
+# Tags
+git tag v*.*.*
+git tag -a
+git tag -f
+git tag -d
+git push origin v*.*.*
+git push origin +v*.*.*
+git push origin :v*.*.*
+git push origin tag
+git push origin *refs/tags/*
+git push origin * v*.*.*
+git push --tags
+git push origin --tags
+git push origin * --tags
+git push --follow-tags
+git push origin --follow-tags
+git push origin * --follow-tags
+# GitHub releases
+gh release create
+gh release edit
+gh release upload
+gh release delete
+gh release delete-asset
+# The release-please workflow
+gh workflow run *release-please*
+gh api *release-please.yml/dispatches
+```
