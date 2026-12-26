@@ -42,5 +42,6 @@ CODEOWNERS @noahdgrant
 /uwb-session/src/controller.rs @noahdgrant
 /uwb-session/src/frame.rs @noahdgrant
 /uwb-session/src/keys.rs @noahdgrant
+/uwb-session/src/message.rs @noahdgrant
 /uwb-session/src/params.rs @noahdgrant
 /uwb-session/src/session.rs @noahdgrant

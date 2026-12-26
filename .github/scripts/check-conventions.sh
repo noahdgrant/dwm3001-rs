@@ -3,10 +3,12 @@
 #
 #   GH_TOKEN=... REPO=owner/name PR=12 .github/scripts/check-conventions.sh one-commit
 #
-# The title and the issue have workflows of their own, pr-title.yml and closes-issue.yml. This needs
-# only bash and gh, and reads everything from the forge as it is now, so a failed run that is run
-# again sees what was fixed since. What an outsider wrote, such as a branch's name, is only compared
-# and printed. EVENT is the event of the workflow, `pull_request` when it is not set.
+# The title and the issue have workflows of their own, pr-title.yml and closes-issue.yml. This has
+# no `title` mode, which the pr-title.yml that `ns init` writes would call: keep the pr-title.yml
+# that is here, or replace both files together. This needs only bash and gh, and reads everything
+# from the forge as it is now, so a failed run that is run again sees what was fixed since. What an
+# outsider wrote, such as a branch's name, is only compared and printed. EVENT is the event of the
+# workflow, `pull_request` when it is not set.
 set -euo pipefail
 
 fail() {
@@ -48,8 +50,9 @@ esac
 case "${EVENT:-pull_request}" in
   pull_request) ;;
   merge_group)
-    # What the queue merges has no title of its own, and its commits are those of change requests
-    # that each passed this check, which the branch rule requires before one enters the queue.
+    # What the queue merges is not a change request, so it has no commit count of its own to read.
+    # Its commits are those of change requests that each passed this check, which the branch rule
+    # requires before one enters the queue.
     echo "Nothing to check in the merge queue: '$1' was proven on each change request before it entered."
     exit 0
     ;;
