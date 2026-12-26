@@ -6,7 +6,7 @@ members = ["dw3110", "dwm3001c", "dwm3001cdk", "uwb-session"]
 exclude = ["dwm3001cdk/examples/ble"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/noahdgrant/dwm3001c-rs"
