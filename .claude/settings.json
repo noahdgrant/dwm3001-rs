@@ -1,10 +1,41 @@
 {
   "hooks": {
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "command -v ns >/dev/null 2>&1 && ns hook run pre-tool || true",
+            "type": "command"
+          }
+        ],
+        "matcher": "Bash"
+      }
+    ],
     "SessionStart": [
       {
         "hooks": [
           {
             "command": "command -v ns >/dev/null 2>&1 && ns repository sync >/dev/null || true",
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "command": "command -v ns >/dev/null 2>&1 && ns hook run finish || true",
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "command": "command -v ns >/dev/null 2>&1 && ns hook run prompt || true",
             "type": "command"
           }
         ]
